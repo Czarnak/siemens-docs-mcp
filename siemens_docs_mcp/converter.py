@@ -114,18 +114,28 @@ def _normalize_code(code: str) -> str:
 # Inline rendering
 # ---------------------------------------------------------------------------
 
-def _inline_to_md(node: Tag | NavigableString, opts: _Options) -> str:
+def _inline_to_md(node: Tag | NavigableString, opts: _Options, *, table_cell: bool = False) -> str:
     """Recursively render an inline node to Markdown text."""
     if isinstance(node, NavigableString):
-        return str(node)
+        text = str(node)
+        if table_cell:
+            # Inline parsing runs after table parsing removes the pipe escape.
+            text = re.sub(r"\\+(?=\|)", lambda match: match[0] * 2, text)
+        return text
 
     name = node.name.lower()
 
     if name == "br":
         return "\n"
+    if name == "img":
+        return _render_img(node, opts)
+
+    # Markdown inline code preserves literal backslashes.
+    escape_backslashes = table_cell and name != "code"
+    content = "".join(_inline_to_md(c, opts, table_cell=escape_backslashes) for c in node.children)
     if name == "a":
         href = node.get("href", "")
-        text = _clean_text("".join(_inline_to_md(c, opts) for c in node.children).strip())
+        text = _clean_text(content.strip())
         if href and opts.link is not None:
             href = opts.link(href)
             if href is None:  # the hook keeps only the label
@@ -135,18 +145,15 @@ def _inline_to_md(node: Tag | NavigableString, opts: _Options) -> str:
         label = text or href
         return f"[{label}]({href})" if href else label
     if name in {"b", "strong"}:
-        inner = _clean_text("".join(_inline_to_md(c, opts) for c in node.children))
+        inner = _clean_text(content)
         return f"**{inner}**" if inner else ""
     if name in {"i", "em"}:
-        inner = _clean_text("".join(_inline_to_md(c, opts) for c in node.children))
+        inner = _clean_text(content)
         return f"*{inner}*" if inner else ""
     if name == "code":
-        inner = _clean_text("".join(_inline_to_md(c, opts) for c in node.children))
+        inner = _clean_text(content)
         return f"`{inner}`" if inner else ""
-    if name == "img":
-        return _render_img(node, opts)
-    # Fallthrough: render children
-    return "".join(_inline_to_md(c, opts) for c in node.children)
+    return content
 
 
 # ---------------------------------------------------------------------------
@@ -350,18 +357,57 @@ def _render_safety_table(table: Tag) -> str:
     return "> " + "\n> ".join(lines)
 
 
+def _table_span(cell: Tag, name: str, limit: int) -> int:
+    try:
+        span = int(str(cell.get(name, "1")))
+    except ValueError:
+        return 1
+    return min(span, limit) if span >= 0 else 1
+
+
+def _regular_table_rows(table: Tag, opts: _Options) -> list[list[str]]:
+    """Flatten HTML spans into the columns of the Markdown table."""
+    rows: list[list[str]] = []
+    table_rows = (tr for tr in table.find_all("tr") if tr.find_parent("table") is table)
+    # Each active column stores its exclusive end row and the text to repeat.
+    # An open-ended rowspan lasts until the end of its row group.
+    active_spans: dict[int, tuple[int | None, str]] = {}
+    row_group = None
+    for row_index, tr in enumerate(table_rows):
+        if tr.parent is not row_group:
+            active_spans.clear()
+            row_group = tr.parent
+        active_spans = {
+            column: (end_row, text)
+            for column, (end_row, text) in active_spans.items()
+            if end_row is None or row_index < end_row
+        }
+        row = {column: text for column, (_, text) in active_spans.items()}
+        column = 0
+        for cell in tr.find_all(["th", "td"], recursive=False):
+            colspan = _table_span(cell, "colspan", 1000) or 1
+            while any(slot in row for slot in range(column, column + colspan)):
+                column += 1
+
+            text = _clean_text("".join(_inline_to_md(c, opts, table_cell=True) for c in cell.children))
+            text = text.replace("|", r"\|")
+            rowspan = _table_span(cell, "rowspan", 65534)
+            end_row = row_index + rowspan if rowspan else None
+            for slot in range(column, column + colspan):
+                value = text if slot == column else ""
+                row[slot] = value
+                if rowspan != 1:
+                    active_spans[slot] = (end_row, value)
+            column += colspan
+
+        if row:
+            rows.append([row.get(column, "") for column in range(max(row) + 1)])
+    return rows
+
+
 def _render_regular_table(table: Tag, opts: _Options) -> str:
     """Render a standard HTML table as a GFM Markdown table."""
-    rows: list[list[str]] = []
-    for tr in table.find_all("tr"):
-        cells = tr.find_all(["th", "td"], recursive=False)
-        if not cells:
-            continue
-        row = [
-            _clean_text("".join(_inline_to_md(c, opts) for c in cell.children))
-            for cell in cells
-        ]
-        rows.append(row)
+    rows = _regular_table_rows(table, opts)
 
     if not rows:
         return ""
