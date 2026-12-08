@@ -117,6 +117,77 @@ def test_link_hook_in_lists_and_tables() -> None:
     assert md.count("(tia:m/a)") == 2 and "(A)" not in md
 
 
+def test_regular_table_escapes_pipes_in_cells() -> None:
+    html = (
+        "<table><tr><th>Operator | expression</th><th>Meaning</th></tr>"
+        "<tr><td>A | B</td><td>bitwise or</td></tr>"
+        "<tr><td><code>A | B</code></td><td>inline code</td></tr></table>"
+    )
+    assert html_to_markdown(html, "T").splitlines()[2:] == [
+        r"| Operator \| expression | Meaning |",
+        "| --- | --- |",
+        r"| A \| B | bitwise or |",
+        r"| `A \| B` | inline code |",
+    ]
+
+
+def test_regular_table_preserves_literal_backslash_before_pipe() -> None:
+    html = (
+        "<table><tr><th>Text</th><th>Code</th></tr>"
+        r"<tr><td>A\|B</td><td><code>A\|B</code></td></tr></table>"
+    )
+    assert html_to_markdown(html, "T").splitlines()[2:] == [
+        "| Text | Code |",
+        "| --- | --- |",
+        r"| A\\\|B | `A\\|B` |",
+    ]
+
+
+def test_regular_table_repeats_rowspan_in_covered_rows() -> None:
+    html = (
+        "<table><tr><th>P</th><th>Type</th><th>Desc</th></tr>"
+        '<tr><td rowspan="2">IN</td><td>INT</td><td>a</td></tr>'
+        "<tr><td>REAL</td><td>b</td></tr></table>"
+    )
+    assert html_to_markdown(html, "T").splitlines()[2:] == [
+        "| P | Type | Desc |",
+        "| --- | --- | --- |",
+        "| IN | INT | a |",
+        "| IN | REAL | b |",
+    ]
+
+
+def test_regular_table_aligns_combined_rowspan_and_colspan() -> None:
+    html = (
+        "<table><tr><th>P</th><th>Min</th><th>Max</th><th>Type</th></tr>"
+        '<tr><td>IN</td><td rowspan="2" colspan="2">shared</td><td>INT</td></tr>'
+        "<tr><td>OUT</td><td>REAL</td></tr>"
+        "<tr><td>EN</td><td>0</td><td>1</td><td>BOOL</td></tr></table>"
+    )
+    assert html_to_markdown(html, "T").splitlines()[2:] == [
+        "| P | Min | Max | Type |",
+        "| --- | --- | --- | --- |",
+        "| IN | shared |  | INT |",
+        "| OUT | shared |  | REAL |",
+        "| EN | 0 | 1 | BOOL |",
+    ]
+
+
+def test_regular_table_ends_zero_rowspan_at_row_group_boundary() -> None:
+    html = (
+        "<table><thead><tr><th>P</th><th>Type</th></tr></thead>"
+        '<tbody><tr><td rowspan="0">IN</td><td>INT</td></tr><tr><td>REAL</td></tr></tbody>'
+        "<tbody><tr><td>OUT</td><td>BOOL</td></tr></tbody></table>"
+    )
+    assert html_to_markdown(html, "T").splitlines()[2:] == [
+        "| P | Type |",
+        "| --- | --- |",
+        "| IN | INT |",
+        "| IN | REAL |",
+        "| OUT | BOOL |",
+    ]
+
+
 def test_link_hook_reaches_markdownify_fallback() -> None:
     md = html_to_markdown(
         '<dl><dt><a href="A">term</a> <img alt="pic" src="p.png"></dt><dd>d</dd></dl>', "T",
