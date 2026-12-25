@@ -32,7 +32,7 @@ _REF_DOC = (
     "`url` takes a compact reference (tia:<mapId>, tia:<mapId>/<contentId>; prefix tia, iox or a full hostname) "
     "or a reader URL."
 )
-_FILTER_DOC = "`product` (e.g. 'STEP 7') and `version` (e.g. 'V21') must match catalog values"
+_FILTER_DOC = "`product` (e.g. 'STEP 7') and `version` (e.g. 'V21') match any spelling in the catalog"
 
 
 @dataclass(frozen=True)
@@ -74,7 +74,8 @@ Searching:
 - Put exact names, error codes and phrases in double quotes. A quoted term must appear on the page: \
 TCON "80C8" finds only pages containing 80C8.
 - Each result shows {shown} and lists references to other versions. Set `version` to get only that version. \
-Manuals labelled differently or not at all are then left out, so retry without it if nothing fits.
+Manuals with no version label, or only their product's own version, are then left out, so retry without it if \
+nothing fits.
 - Once you know the right manual, pass its reference as `scope` to search only there, or only below one \
 chapter. Leave out `product` and `version` then.
 - Use `list_publications` to find a manual or valid `product` and `version` values.
@@ -164,7 +165,7 @@ def build_server(catalog: Catalog, settings: Settings) -> MCPServer:
             return tools.get_toc(catalog, url, depth, reference_format=reference_format)
 
     @server.tool(description=(
-        "List documentation publications (up to 50 rows): title, product, version, locale and reference for "
+        "List documentation publications (50 rows from `offset`): title, product, version, locale and reference for "
         f"read_page, get_toc or a search `scope`. Use it to find valid filter values. {_FILTER_DOC}. {hosts_doc}"
     ))
     def list_publications(
@@ -173,11 +174,12 @@ def build_server(catalog: Catalog, settings: Settings) -> MCPServer:
         version: str | None = None,
         locale: str | None = None,
         title_contains: str | None = None,
+        offset: int = 0,
         reference_format: ReferenceFormat = "compact",
     ) -> str:
         with _tool_errors():
             return tools.list_publications(
-                catalog, host or settings.hosts[0], locale or settings.locale, product, version, title_contains,
+                catalog, host or settings.hosts[0], locale or settings.locale, product, version, title_contains, offset,
                 reference_format=reference_format,
             )
 

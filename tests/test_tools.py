@@ -96,7 +96,7 @@ def test_list_publications_filters_and_cap(catalog, fake_tia):
     lines = out.splitlines()
     assert len(lines) == 51
     assert lines[0] == f"- **Doc 00** — STEP 7 V21 [en-US] https://{TIA_HOST}/r/en-us/v21/d0"
-    assert lines[-1] == "Showing 50 of 60 — narrow your filters."
+    assert lines[-1] == "Showing 1-50 of 60 — call again with offset=50, or narrow your filters."
 
 
 def test_list_publications_small_has_no_footer(catalog):

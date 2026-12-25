@@ -7,13 +7,14 @@ import re
 import threading
 import time
 from collections import Counter
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from typing import Literal
-from urllib.parse import SplitResult, unquote, urlsplit
+from urllib.parse import SplitResult, parse_qsl, unquote, urlsplit
 
-from siemens_docs_mcp.client import FluidtopicsClient
+from siemens_docs_mcp.client import FluidtopicsClient, FluidtopicsError
 from siemens_docs_mcp.toc import TocPage, iter_pages, parse_toc
+from siemens_docs_mcp.versions import version_key
 
 log = logging.getLogger(__name__)
 
@@ -26,6 +27,12 @@ _VERSION_KEYS = (TIA_VERSION_KEY, SW_VERSION_KEY)
 _CONTENT_ID = re.compile(r"[\w~.-]+")
 # Image and download links in page bodies; their URLs are useless to an agent.
 _ATTACHMENT_PATH = re.compile(r"/viewer/attachment/|/api/khub/maps/[^/]+/resources/")
+# Links between manuals look like /access?ft:baseId=<id>: they name a topic by metadata.
+_ACCESS_KEYS = ("ft:baseId", "ft:clusterId")
+_ACCESS_BATCH = 100  # ids per lookup request
+# How long a failed lookup is remembered. Long enough for an agent to read a page in parts with the same text
+# in each part (a link that changes length shifts every later offset), short enough to recover soon.
+_ACCESS_RETRY_SECONDS = 600
 _COMPACT_REF = re.compile(r"([\w.-]+):([\w~.-]+)(?:/([\w~.-]+))?")
 
 
@@ -84,6 +91,19 @@ def _map_info(raw: dict) -> MapInfo:
     )
 
 
+def _squash(label: str) -> str:
+    """``label`` without case and whitespace differences."""
+    return "".join(label.split()).lower()
+
+
+def _version_matcher(value: str) -> Callable[[str], bool]:
+    """Test for labels that mean version ``value``; a value that is no version matches only its own spelling."""
+    key = version_key(value)
+    if key is None:
+        return lambda label: label.lower() == value.lower()
+    return lambda label: version_key(label) == key
+
+
 def _split_body_url(url: str) -> SplitResult | None:
     """Parse a page-body href; None for malformed ones (e.g. "http://[IP address of the CPU]/")."""
     try:
@@ -92,6 +112,28 @@ def _split_body_url(url: str) -> SplitResult | None:
     except ValueError:
         return None
     return parts
+
+
+@dataclass(frozen=True)
+class _AccessLink:
+    """What an /access link names: a topic or publication by metadata ``key``, in one locale."""
+    key: str
+    value: str
+    locale: str
+
+
+def _topics_by_id(host: str, data: dict, key: str) -> dict[str, list[Resolved]]:
+    """Every topic in a search response, grouped by its values of metadata ``key``."""
+    found: dict[str, list[Resolved]] = {}
+    for cluster in data.get("results") or []:
+        for entry in cluster.get("entries") or []:
+            topic = entry.get("topic") or {}
+            map_id, content_id = topic.get("mapId"), topic.get("contentId")
+            if not map_id or not _CONTENT_ID.fullmatch(content_id or "") or content_id in (".", ".."):
+                continue
+            for value in _meta(topic).get(key, []):
+                found.setdefault(value, []).append(Resolved(host, map_id, content_id))
+    return found
 
 
 class Catalog:
@@ -117,6 +159,8 @@ class Catalog:
         self._tocs: dict[tuple[str, str], tuple[float, TocPage]] = {}
         # Lower-cased pretty URLs carried by more than one map per host (ambiguous as reader URLs).
         self._shared: dict[str, set[str]] = {}
+        # Topics in every version behind an /access link, per host and link, with their expiry time.
+        self._access: dict[tuple[str, _AccessLink], tuple[float, list[Resolved]]] = {}
 
     def _check_host(self, host: str) -> str:
         host = host.lower()
@@ -166,22 +210,42 @@ class Catalog:
         hint = f"Close matches: {close}" if close else f"Valid values include: {known[:10]}"
         return CatalogError(f"Unknown {label} {value!r} on {host}. {hint}")
 
-    def canonical(self, host: str, field: Literal["product", "locale"], value: str) -> str:
-        values = sorted({getattr(m, field) for m in self.maps(host).values()} - {""})
+    def canonical_locale(self, host: str, value: str) -> str:
+        values = sorted({m.locale for m in self.maps(host).values()} - {""})
         for v in values:
             if v.lower() == value.lower():
                 return v
-        raise self._unknown(host, field, value, values)
+        raise self._unknown(host, "locale", value, values)
 
-    def canonical_version(self, host: str, value: str) -> tuple[str, str]:
-        self.maps(host)
-        versions = self._versions[host.lower()]
-        for key in _VERSION_KEYS:
-            for v in versions[key]:
-                if v.lower() == value.lower():
-                    return key, v
-        known = sorted({v for vs in versions.values() for v in vs})
-        raise self._unknown(host, "version", value, known)
+    def product_labels(self, host: str, value: str) -> list[str]:
+        """Every product label that equals ``value`` ignoring case and spaces ("TIA Portal", "TIAPortal")."""
+        known = sorted({m.product for m in self.maps(host).values()} - {""})
+        labels = [v for v in known if _squash(v) == _squash(value)]
+        if not labels:
+            raise self._unknown(host, "product", value, known)
+        return labels
+
+    def version_labels(self, host: str, value: str) -> tuple[str, list[str]]:
+        """The metadata key to filter on, and all its labels that mean version ``value``.
+
+        A search can filter on one key only, so pick the key that covers most publications shown with this
+        version. On a tie, prefer the key that has the caller's exact spelling, then the TIA key.
+        """
+        infos = self.maps(host).values()
+        versions, per_map = self._versions[host.lower()], self._map_versions[host.lower()]
+        same = _version_matcher(value)
+        labels = {key: [v for v in versions[key] if same(v)] for key in _VERSION_KEYS}
+        candidates = [key for key in _VERSION_KEYS if labels[key]]
+        if not candidates:
+            raise self._unknown(host, "version", value, sorted({v for vs in versions.values() for v in vs}))
+        shown = [m.id for m in infos if same(m.version)]
+
+        def rank(key: str) -> tuple[int, bool]:
+            covered = sum(per_map[map_id].get(key) in labels[key] for map_id in shown)
+            return covered, any(v.lower() == value.lower() for v in labels[key])
+
+        best = max(candidates, key=rank)  # max() keeps the first of equals, and the TIA key comes first
+        return best, labels[best]
 
     def filter(
         self,
@@ -193,19 +257,21 @@ class Catalog:
     ) -> list[MapInfo]:
         result = list(self.maps(host).values())
         if product is not None:
-            p = self.canonical(host, "product", product)
-            result = [m for m in result if m.product == p]
+            products = self.product_labels(host, product)
+            result = [m for m in result if m.product in products]
         if locale is not None:
-            loc = self.canonical(host, "locale", locale)
+            loc = self.canonical_locale(host, locale)
             result = [m for m in result if m.locale == loc]
         if version is not None:
-            key, v = self.canonical_version(host, version)
+            # Match the version shown in the listing as well, so a publication filed under the other key is found.
+            key, labels = self.version_labels(host, version)
+            same = _version_matcher(version)
             per_map = self._map_versions[host.lower()]
-            result = [m for m in result if per_map[m.id].get(key) == v]
+            result = [m for m in result if same(m.version) or per_map[m.id].get(key) in labels]
         if title_contains:
             needle = title_contains.lower()
             result = [m for m in result if needle in m.title.lower()]
-        return sorted(result, key=lambda m: m.title)
+        return sorted(result, key=lambda m: (m.title, m.id))  # the id keeps equal titles in a fixed order for paging
 
     def toc(self, host: str, map_id: str) -> TocPage:
         key = (self._check_host(host), map_id)
@@ -304,6 +370,78 @@ class Catalog:
         if any(not _CONTENT_ID.fullmatch(i) or i in (".", "..") for i in ids) or ids[0] not in maps:
             return None
         return self.compact_ref(Resolved(host, ids[0], ids[1] if len(ids) == 2 else None))
+
+    def access_targets(self, host: str, map_id: str, hrefs: Iterable[str]) -> dict[str, Resolved]:
+        """What a page's ``/access?ft:baseId=…`` and ``?ft:clusterId=…`` links point to, by href.
+
+        Such a link rarely names a version, so ``map_id`` (the publication being read) decides: only a target
+        of the same version counts. Links without one are left out, as are links whose lookup fails; the
+        caller keeps their original href.
+        """
+        host = self._check_host(host)
+        links = {href: link for href in hrefs if (link := self._access_link(host, map_id, href))}
+        with self._lock:
+            # A cluster id can name a whole publication, which the catalog answers without a request.
+            candidates = {link: self._publications(host, link) for link in links.values()}
+            topic_links = [link for link, found in candidates.items() if not found]
+            self._load_access(host, topic_links)
+            for link in topic_links:
+                candidates[link] = self._access[(host, link)][1]
+            targets = {href: self._same_version(host, map_id, candidates[link]) for href, link in links.items()}
+        return {href: target for href, target in targets.items() if target}
+
+    def _access_link(self, host: str, map_id: str, href: str) -> _AccessLink | None:
+        """The parsed /access link, or None for any other link and for one that names another version."""
+        parts = _split_body_url(href)
+        if parts is None or parts.fragment or (parts.hostname or "").lower() != host or parts.path != "/access":
+            return None
+        params = dict(parse_qsl(parts.query))
+        locale = params.pop("ft:locale", self.maps(host)[map_id].locale)
+        version = params.pop(SW_VERSION_KEY, None)
+        if version is not None and version not in self._map_versions[host][map_id].values():
+            return None
+        # Any further parameter narrows the target in a way this lookup does not model.
+        if len(params) != 1 or not params.keys() <= set(_ACCESS_KEYS):
+            return None
+        key, value = params.popitem()
+        return _AccessLink(key, value, locale)
+
+    def _publications(self, host: str, link: _AccessLink) -> list[Resolved]:
+        if link.key != "ft:clusterId":
+            return []
+        return [
+            Resolved(host, m.id, None)
+            for m in self.maps(host).values() if m.cluster_id == link.value and m.locale == link.locale
+        ]
+
+    def _load_access(self, host: str, links: Iterable[_AccessLink]) -> None:
+        """Make sure every link is cached; links that differ only in their id share one request."""
+        now = self._clock()
+        missing: dict[tuple[str, str], list[str]] = {}
+        for link in links:
+            cached = self._access.get((host, link))
+            if cached is None or cached[0] < now:
+                missing.setdefault((link.key, link.locale), []).append(link.value)
+        for (key, locale), values in missing.items():
+            for start in range(0, len(values), _ACCESS_BATCH):
+                batch = values[start:start + _ACCESS_BATCH]
+                try:
+                    data = self.client(host).search(
+                        "", locale, [{"key": key, "values": batch}], per_page=_ACCESS_BATCH
+                    )
+                    found, ttl = _topics_by_id(host, data, key), self._ttl
+                except (FluidtopicsError, ValueError) as exc:  # ValueError: the response is not JSON
+                    log.warning("Link lookup failed on %s: %s", host, exc)
+                    found, ttl = {}, _ACCESS_RETRY_SECONDS
+                for value in batch:
+                    self._access[(host, _AccessLink(key, value, locale))] = (now + ttl, found.get(value, []))
+
+    def _same_version(self, host: str, map_id: str, candidates: list[Resolved]) -> Resolved | None:
+        """The candidate whose publication shares a version value with ``map_id``; the newest one on a tie."""
+        maps, versions = self.maps(host), self._map_versions[host]
+        wanted = versions[map_id].items()
+        same = [c for c in candidates if c.map_id in maps and wanted & versions[c.map_id].items()]
+        return max(same, key=lambda c: (maps[c.map_id].last_publication, c.map_id, c.content_id or ""), default=None)
 
     def is_attachment_link(self, url: str) -> bool:
         """True for image/attachment URLs on an allowed host."""

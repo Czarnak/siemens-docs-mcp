@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Mapping
 from dataclasses import replace
 
 from bs4 import BeautifulSoup
@@ -71,8 +72,12 @@ def _search_reference(catalog: Catalog, host: str, topic: dict, reference_format
     return catalog.fallback_reader_url(topic.get("readerUrl")) or "(reference unavailable)"
 
 
-def _body_link(catalog: Catalog, reference_format: ReferenceFormat, host: str) -> LinkRewrite:
+def _body_link(
+    catalog: Catalog, reference_format: ReferenceFormat, host: str, access: Mapping[str, Resolved],
+) -> LinkRewrite:
     """Page-body link policy: drop attachment URLs; topic links on the page's own host follow reference_format.
+
+    ``access`` holds the looked-up targets of links between manuals, whose own URLs read_page cannot open.
 
     Links to other hosts stay unchanged: whether their publication list is loaded depends on earlier calls,
     and the same page must always render the same text, or offsets from a previous call would drift.
@@ -80,6 +85,8 @@ def _body_link(catalog: Catalog, reference_format: ReferenceFormat, host: str) -
     def rewrite(href: str) -> str | None:
         if catalog.is_attachment_link(href):
             return None
+        if target := access.get(href):
+            return catalog.compact_ref(target) if reference_format == "compact" else catalog.id_url(target)
         if reference_format == "compact":
             return catalog.compact_link(href, host=host) or href
         return href
@@ -252,7 +259,7 @@ def _scoped_search(
         )
     if not info.locale and not locale:
         raise ValueError("The scoped publication has no locale metadata; pass locale.")
-    locale = info.locale or catalog.canonical(target.host, "locale", locale or "")
+    locale = info.locale or catalog.canonical_locale(target.host, locale or "")
     node = None
     if target.content_id is not None:
         path = _topic_path(catalog, target)
@@ -298,13 +305,13 @@ def search_docs(
     if not host or not locale:
         raise ValueError("host and locale are required when no scope is given.")
     client = catalog.client(host)
-    locale = catalog.canonical(host, "locale", locale)
+    locale = catalog.canonical_locale(host, locale)
     filters: list[dict] = []
     if product:
-        filters.append({"key": "Product", "values": [catalog.canonical(host, "product", product)]})
+        filters.append({"key": "Product", "values": catalog.product_labels(host, product)})
     if version:
-        key, value = catalog.canonical_version(host, version)
-        filters.append({"key": key, "values": [value]})
+        key, labels = catalog.version_labels(host, version)
+        filters.append({"key": key, "values": labels})
     data = client.search(query, locale, filters or None, page=1, per_page=limit)
     hits = []
     for cluster in data.get("results", []):
@@ -333,21 +340,24 @@ def list_publications(
     product: str | None = None,
     version: str | None = None,
     title_contains: str | None = None,
+    offset: int = 0,
     *,
     reference_format: ReferenceFormat = "compact",
 ) -> str:
-    """List publications on one host matching the filters (capped at 50 rows)."""
+    """List publications on one host matching the filters: at most 50 rows, starting at row ``offset``."""
     validate_reference_format(reference_format)
-    locale = catalog.canonical(host, "locale", locale)
+    if offset < 0:
+        raise ValueError(f"offset must be >= 0, got {offset}")
+    locale = catalog.canonical_locale(host, locale)
     # LLM clients send "" for unset optional params; treat it as "no filter" like search_docs does.
     maps = catalog.filter(
         host, product=product or None, version=version or None, locale=locale, title_contains=title_contains or None
     )
     rows = [
         (m, catalog.compact_ref(Resolved(host, m.id, None)) if reference_format == "compact" else catalog.map_url(host, m.id))
-        for m in maps[:MAX_PUBLICATIONS]
+        for m in maps[offset:offset + MAX_PUBLICATIONS]
     ]
-    return render_publications(host, rows, len(maps), MAX_PUBLICATIONS)
+    return render_publications(host, rows, len(maps), offset)
 
 
 def _reading_args(
@@ -404,7 +414,10 @@ def read_page(
         source = catalog.compact_ref(target) if reference_format == "compact" else catalog.id_url(target)
         titles = [info.title]
     soup = fetch_soup(catalog.client(res.host), res.map_id, content_id)
-    body = html_to_blocks(soup, link=_body_link(catalog, reference_format, res.host), images=False) if soup else []
+    body = []
+    if soup:
+        access = catalog.access_targets(res.host, res.map_id, [a["href"] for a in soup.find_all("a", href=True)])
+        body = html_to_blocks(soup, link=_body_link(catalog, reference_format, res.host, access), images=False)
     full = [Block("heading", f"# {title}", 1), *(body or [Block("paragraph", "*No content available.*")])]
     if mode == "outline":
         return render_page(info, titles, source, render_outline(len(view_text(full)), outline_rows(body)))
