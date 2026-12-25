@@ -17,6 +17,7 @@ ReadMode = Literal["full", "outline", "code"]
 READ_MODES: tuple[ReadMode, ...] = ("full", "outline", "code")
 
 _LINK = re.compile(r"!?\[([^\]]*)\]\([^)]*\)")
+_IMAGE_MARKER = re.compile(r"\[(?:image|icon) \d+[^\]]*\]")
 _MARKUP = re.compile(r"\*\*|\*|`")
 
 
@@ -68,8 +69,9 @@ def split_sections(blocks: Sequence[Block]) -> list[Section]:
 
 
 def heading_match_text(block: Block) -> str:
-    """A heading's plain text for matching: no # markers, link syntax or emphasis; whitespace collapsed."""
+    """A heading's plain text for matching: no # markers, image markers, link syntax or emphasis; whitespace collapsed."""
     text = block.text.lstrip("#")
+    text = _IMAGE_MARKER.sub("", text)
     text = _LINK.sub(r"\1", text)
     text = _MARKUP.sub("", text)
     return " ".join(text.split())

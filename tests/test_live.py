@@ -268,3 +268,16 @@ def test_reading_measurements():
                 offset = int(match.group(1)) if match else None
                 chunks += 1
             print("PAGED " + json.dumps({"label": page["label"], "links_checked": len(links), "chunks_at_1000": chunks}))
+
+
+@pytest.mark.live
+@pytest.mark.parametrize("url", [
+    "tia:qnRH1vvNqqs1UMuHyWTOHw/jIVIOdZOZ8iUP85EzlNCtQ",  # TON timing diagram: embedded, no alt text
+    "iox:7HDTtDzW1nwtvQntipeuFg/PLPHzP1dHA7lpN2CZmkN6w",  # architecture overview: separate download
+])
+def test_diagram_can_be_found_and_read(url):
+    cat = Catalog(DEFAULT_HOSTS, lambda h: FluidtopicsClient(h, DEFAULT_MIN_INTERVAL))
+    assert "[image 1" in tools.read_page(cat, url)
+    _, label, image = tools.read_images(cat, url, [1])
+    print(f"{url} {label}, {len(image.data)} bytes")
+    assert image.format == "png" and min(image.size) > 100

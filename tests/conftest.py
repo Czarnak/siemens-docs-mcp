@@ -74,6 +74,8 @@ class FakeClient:
         self.maps: list[dict] = maps or []
         self.pages: dict[str, dict] = {}
         self.contents: dict[tuple[str, str], str] = {}
+        self.resources: dict[str, bytes] = {}
+        self.get_resource_calls: list[str] = []
         self.search_response: dict = {}
         # Per-page responses (1-based); when set, they replace search_response and an unexpected page raises KeyError.
         self.search_pages: dict[int, dict] = {}
@@ -93,6 +95,10 @@ class FakeClient:
     def get_content(self, map_id: str, content_id: str) -> str:
         self.get_content_calls.append((map_id, content_id))
         return self.contents[(map_id, content_id)]
+
+    def get_resource(self, path: str) -> bytes:
+        self.get_resource_calls.append(path)
+        return self.resources[path]
 
     def search(self, query, locale, filters=None, page=1, per_page=10) -> dict:
         self.search_calls.append(
