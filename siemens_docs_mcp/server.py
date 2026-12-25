@@ -7,6 +7,7 @@ import os
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Literal
 
 from mcp.server import MCPServer
@@ -20,6 +21,7 @@ from siemens_docs_mcp.catalog import (
     ReferenceFormat,
 )
 from siemens_docs_mcp.client import FluidtopicsClient, FluidtopicsError
+from siemens_docs_mcp.store import MapStore, default_cache_dir
 
 log = logging.getLogger(__name__)
 
@@ -55,6 +57,17 @@ def load_settings(env: Mapping[str, str]) -> Settings:
         raise ValueError(f"SIEMENS_DOCS_MIN_INTERVAL must be >= 0, got {raw!r}")
     version = env.get("SIEMENS_DOCS_VERSION", "").strip() or None
     return Settings(hosts, env.get("SIEMENS_DOCS_LOCALE", DEFAULT_LOCALE), interval, version)
+
+
+def _map_store(env: Mapping[str, str]) -> MapStore | None:
+    """Where publication lists are kept between sessions; None if this account has no home folder."""
+    if folder := env.get("SIEMENS_DOCS_CACHE_DIR", "").strip():
+        return MapStore(Path(folder).expanduser())
+    try:
+        return MapStore(default_cache_dir(env))
+    except RuntimeError as exc:
+        log.warning("The catalog will not be saved: %s", exc)
+        return None
 
 
 def _instructions(settings: Settings) -> str:
@@ -188,7 +201,7 @@ def build_server(catalog: Catalog, settings: Settings) -> MCPServer:
 
 def main() -> None:
     settings = load_settings(os.environ)
-    catalog = Catalog(settings.hosts, lambda h: FluidtopicsClient(h, settings.min_interval))
+    catalog = Catalog(settings.hosts, lambda h: FluidtopicsClient(h, settings.min_interval), store=_map_store(os.environ))
     build_server(catalog, settings).run()
 
 

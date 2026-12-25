@@ -126,8 +126,17 @@ Environment variables:
 | `SIEMENS_DOCS_LOCALE`        | `en-US`  | Default locale for search and listings.                          |
 | `SIEMENS_DOCS_VERSION`       | (newest) | Version that `search_docs` shows when a page has several, e.g. `V21`. |
 | `SIEMENS_DOCS_MIN_INTERVAL`  | `0.3`    | Minimum seconds between requests to a host.                      |
+| `SIEMENS_DOCS_CACHE_DIR`     | (per user) | Folder for the saved publication lists.                        |
 
-The publication catalog and TOCs are cached in memory (not on disk), so the first call per host takes a few seconds.
+The first call ever to a host downloads its publication list, which takes a few seconds. The server then keeps
+the part it needs on disk, so later sessions start without that wait. The files go to
+`%LOCALAPPDATA%\siemens-docs-mcp` on Windows, `~/Library/Caches/siemens-docs-mcp` on macOS and
+`~/.cache/siemens-docs-mcp` on Linux, and are safe to delete at any time.
+
+A saved list is used as it is for a day. Up to a week old, it still answers at once while a newer one
+downloads in the background for the next session, so `list_publications` can miss manuals published in the last few
+days. Asking for a publication, product, version or locale that is not in the saved list fetches a current
+one right away. Search results and pages always come live from Siemens. Tables of contents are cached in memory only.
 
 ---
 
