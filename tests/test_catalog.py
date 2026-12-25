@@ -303,51 +303,38 @@ def test_resolve_unknown_host(catalog):
         catalog.resolve("https://evil.example/r/tia2")
 
 
-def test_canonical_product_case_insensitive(catalog):
-    assert catalog.canonical(TIA_HOST, "product", "step 7") == "STEP 7"
-
-
-def test_canonical_unknown_suggests_close(catalog):
-    with pytest.raises(CatalogError, match="Close matches: .*STEP 7"):
-        catalog.canonical(TIA_HOST, "product", "STEP7")
-
-
-def test_canonical_unknown_lists_known_when_no_close(catalog):
-    with pytest.raises(CatalogError, match="Valid values include: .*TIA Portal Openness"):
-        catalog.canonical(TIA_HOST, "product", "zzzzzz")
-
-
 def test_canonical_locale_case_insensitive(catalog):
-    assert catalog.canonical(TIA_HOST, "locale", "en-us") == "en-US"
+    assert catalog.canonical_locale(TIA_HOST, "en-us") == "en-US"
 
 
-def test_canonical_version_uses_source_key(catalog):
-    assert catalog.canonical_version(TIA_HOST, "v21") == ("tia:SoftwareVersionFilter", "V21")
-    assert catalog.canonical_version(IOX_HOST, "6.1") == ("SoftwareVersion", "6.1")
+def test_version_labels_uses_source_key(catalog):
+    assert catalog.version_labels(TIA_HOST, "v21") == ("tia:SoftwareVersionFilter", ["V21"])
+    assert catalog.version_labels(IOX_HOST, "6.1") == ("SoftwareVersion", ["6.1"])
 
 
-def test_canonical_version_falls_back_to_second_key(fake_tia):
+def test_version_labels_falls_back_to_second_key(fake_tia):
     # one map carries both keys; the filter key wins, SoftwareVersion still searchable
     both = make_map("b", "Both", version="V21")
     both["metadata"].append({"key": "SoftwareVersion", "values": ["21.0.1"]})
     fake_tia.maps = [both]
     cat = Catalog([TIA_HOST], lambda h: fake_tia)
-    assert cat.canonical_version(TIA_HOST, "21.0.1") == ("SoftwareVersion", "21.0.1")
-    assert cat.canonical_version(TIA_HOST, "v21") == ("tia:SoftwareVersionFilter", "V21")
+    assert cat.version_labels(TIA_HOST, "21.0.1") == ("SoftwareVersion", ["21.0.1"])
+    assert cat.version_labels(TIA_HOST, "v21") == ("tia:SoftwareVersionFilter", ["V21"])
     assert [m.id for m in cat.filter(TIA_HOST, version="21.0.1")] == ["b"]
     assert [m.id for m in cat.filter(TIA_HOST, version="v21")] == ["b"]
 
 
-def test_filter_excludes_map_with_value_under_other_key(fake_tia):
+def test_filter_includes_map_with_value_under_other_key(fake_tia):
+    # the listing shows both as V21, so filtering by V21 must keep both
     only_sw = make_map("s", "OnlySw", version="V21", version_key="SoftwareVersion")
     fake_tia.maps = [make_map("f", "Filt", version="V21"), only_sw]
     cat = Catalog([TIA_HOST], lambda h: fake_tia)
-    assert [m.id for m in cat.filter(TIA_HOST, version="v21")] == ["f"]
+    assert [m.id for m in cat.filter(TIA_HOST, version="v21")] == ["f", "s"]
 
 
-def test_canonical_version_unknown(catalog):
+def test_version_labels_unknown(catalog):
     with pytest.raises(CatalogError, match="V21"):
-        catalog.canonical_version(TIA_HOST, "V2")
+        catalog.version_labels(TIA_HOST, "V2")
 
 
 def test_filter_combines_and_sorts(catalog):

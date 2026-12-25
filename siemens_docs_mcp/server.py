@@ -139,7 +139,7 @@ def build_server(catalog: Catalog, settings: Settings) -> MCPServer:
             return tools.get_toc(catalog, url, depth, reference_format=reference_format)
 
     @server.tool(description=(
-        f"""List documentation publications (up to 50 rows): title, product, version, locale and reference.
+        f"""List documentation publications (50 rows per call, starting at `offset`): title, product, version, locale and reference.
         Use it to discover valid `product` and `version` values; references are valid input to read_page and
         get_toc. {_REFERENCE_DOC} {_URL_DOC} {_FILTER_DOC} {hosts_doc}"""
     ))
@@ -149,11 +149,12 @@ def build_server(catalog: Catalog, settings: Settings) -> MCPServer:
         version: str | None = None,
         locale: str | None = None,
         title_contains: str | None = None,
+        offset: int = 0,
         reference_format: ReferenceFormat = "compact",
     ) -> str:
         with _tool_errors():
             return tools.list_publications(
-                catalog, host or settings.hosts[0], locale or settings.locale, product, version, title_contains,
+                catalog, host or settings.hosts[0], locale or settings.locale, product, version, title_contains, offset,
                 reference_format=reference_format,
             )
 

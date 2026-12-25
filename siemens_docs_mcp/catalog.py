@@ -14,6 +14,7 @@ from urllib.parse import SplitResult, unquote, urlsplit
 
 from siemens_docs_mcp.client import FluidtopicsClient
 from siemens_docs_mcp.toc import TocPage, iter_pages, parse_toc
+from siemens_docs_mcp.versions import version_key
 
 log = logging.getLogger(__name__)
 
@@ -82,6 +83,19 @@ def _map_info(raw: dict) -> MapInfo:
         cluster_id=_first(meta, "ft:clusterId"),
         last_publication=_first(meta, "ft:lastPublication"),
     )
+
+
+def _squash(label: str) -> str:
+    """``label`` without case and whitespace differences."""
+    return "".join(label.split()).lower()
+
+
+def _version_matcher(value: str) -> Callable[[str], bool]:
+    """Test for labels that mean version ``value``; a value that is no version matches only its own spelling."""
+    key = version_key(value)
+    if key is None:
+        return lambda label: label.lower() == value.lower()
+    return lambda label: version_key(label) == key
 
 
 def _split_body_url(url: str) -> SplitResult | None:
@@ -166,22 +180,42 @@ class Catalog:
         hint = f"Close matches: {close}" if close else f"Valid values include: {known[:10]}"
         return CatalogError(f"Unknown {label} {value!r} on {host}. {hint}")
 
-    def canonical(self, host: str, field: Literal["product", "locale"], value: str) -> str:
-        values = sorted({getattr(m, field) for m in self.maps(host).values()} - {""})
+    def canonical_locale(self, host: str, value: str) -> str:
+        values = sorted({m.locale for m in self.maps(host).values()} - {""})
         for v in values:
             if v.lower() == value.lower():
                 return v
-        raise self._unknown(host, field, value, values)
+        raise self._unknown(host, "locale", value, values)
 
-    def canonical_version(self, host: str, value: str) -> tuple[str, str]:
-        self.maps(host)
-        versions = self._versions[host.lower()]
-        for key in _VERSION_KEYS:
-            for v in versions[key]:
-                if v.lower() == value.lower():
-                    return key, v
-        known = sorted({v for vs in versions.values() for v in vs})
-        raise self._unknown(host, "version", value, known)
+    def product_labels(self, host: str, value: str) -> list[str]:
+        """Every product label that equals ``value`` ignoring case and spaces ("TIA Portal", "TIAPortal")."""
+        known = sorted({m.product for m in self.maps(host).values()} - {""})
+        labels = [v for v in known if _squash(v) == _squash(value)]
+        if not labels:
+            raise self._unknown(host, "product", value, known)
+        return labels
+
+    def version_labels(self, host: str, value: str) -> tuple[str, list[str]]:
+        """The metadata key to filter on, and all its labels that mean version ``value``.
+
+        A search can filter on one key only, so pick the key that covers most publications shown with this
+        version. On a tie, prefer the key that has the caller's exact spelling, then the TIA key.
+        """
+        infos = self.maps(host).values()
+        versions, per_map = self._versions[host.lower()], self._map_versions[host.lower()]
+        same = _version_matcher(value)
+        labels = {key: [v for v in versions[key] if same(v)] for key in _VERSION_KEYS}
+        candidates = [key for key in _VERSION_KEYS if labels[key]]
+        if not candidates:
+            raise self._unknown(host, "version", value, sorted({v for vs in versions.values() for v in vs}))
+        shown = [m.id for m in infos if same(m.version)]
+
+        def rank(key: str) -> tuple[int, bool]:
+            covered = sum(per_map[map_id].get(key) in labels[key] for map_id in shown)
+            return covered, any(v.lower() == value.lower() for v in labels[key])
+
+        best = max(candidates, key=rank)  # max() keeps the first of equals, and the TIA key comes first
+        return best, labels[best]
 
     def filter(
         self,
@@ -193,19 +227,21 @@ class Catalog:
     ) -> list[MapInfo]:
         result = list(self.maps(host).values())
         if product is not None:
-            p = self.canonical(host, "product", product)
-            result = [m for m in result if m.product == p]
+            products = self.product_labels(host, product)
+            result = [m for m in result if m.product in products]
         if locale is not None:
-            loc = self.canonical(host, "locale", locale)
+            loc = self.canonical_locale(host, locale)
             result = [m for m in result if m.locale == loc]
         if version is not None:
-            key, v = self.canonical_version(host, version)
+            # Match the version shown in the listing as well, so a publication filed under the other key is found.
+            key, labels = self.version_labels(host, version)
+            same = _version_matcher(version)
             per_map = self._map_versions[host.lower()]
-            result = [m for m in result if per_map[m.id].get(key) == v]
+            result = [m for m in result if same(m.version) or per_map[m.id].get(key) in labels]
         if title_contains:
             needle = title_contains.lower()
             result = [m for m in result if needle in m.title.lower()]
-        return sorted(result, key=lambda m: m.title)
+        return sorted(result, key=lambda m: (m.title, m.id))  # the id keeps equal titles in a fixed order for paging
 
     def toc(self, host: str, map_id: str) -> TocPage:
         key = (self._check_host(host), map_id)

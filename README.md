@@ -52,7 +52,7 @@ Tools:
 | `search_docs`       | Full-text search (filter by `product`, `version`, `locale`, `host`, or limit to one publication or topic subtree with `scope`). |
 | `read_page`         | Read one page as Markdown: outline, sections by heading or number, code only; page through with `offset`. |
 | `get_toc`           | Table of contents of a publication or of the subtree under a topic reference. |
-| `list_publications` | List publications; discover valid `product` / `version` values.           |
+| `list_publications` | List publications, 50 per call (`offset` continues); discover valid `product` / `version` values. |
 
 All four tools emit compact references by default. Publication references use
 `<prefix>:<mapId>`; topic references use `<prefix>:<mapId>/<contentId>`, for example
@@ -69,6 +69,10 @@ emit full reader URLs. In `read_page` bodies, links to other topics on the same 
 URLs with `reference_format="url"`); other links are unchanged, and images keep only
 their alt text. Exported Markdown is not affected. The CLI continues to use reader URLs in its configuration;
 compact references are an MCP tool interface.
+
+`product` and `version` find every spelling Siemens uses for the same thing: `V21.1` also finds
+manuals labelled `21.1`, and `TIA Portal` also finds `TIAPortal`. Different versions stay apart, so
+`V21` includes neither `V21.1` nor `V21 Update 1`.
 
 To search inside a publication or chapter you already found, pass its reference as
 `scope`: `search_docs(query="GetAttribute", scope="tia:MyPublication")` or

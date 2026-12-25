@@ -77,15 +77,20 @@ def render_scoped_search(
     return "\n".join(lines)
 
 
-def render_publications(host: str, rows: Sequence[tuple[MapInfo, str]], total: int, limit: int) -> str:
+def render_publications(host: str, rows: Sequence[tuple[MapInfo, str]], total: int, offset: int = 0) -> str:
+    """One line per publication; ``rows`` start at ``offset`` of the ``total`` matches."""
+    if not rows and total:
+        return f"No rows at offset={offset}: only {total} publications match these filters."
     if not rows:
         return f"No publications match these filters on {host}."
     lines = [
         f"- **{info.title}** — {info.product} {info.version} [{info.locale}] {reference}"
         for info, reference in rows
     ]
-    if total > limit:
-        lines.append(f"Showing {limit} of {total} — narrow your filters.")
+    if total > len(rows):
+        end = offset + len(rows)
+        more = f" — call again with offset={end}, or narrow your filters" if end < total else ""
+        lines.append(f"Showing {offset + 1}-{end} of {total}{more}.")
     return "\n".join(lines)
 
 
