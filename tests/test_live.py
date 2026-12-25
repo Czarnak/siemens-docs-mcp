@@ -162,8 +162,11 @@ def test_fixed_target_measurements(host, monkeypatch):
                     else "same catalog/client; metadata/TOC caches may be warm",
                     "kwargs": kwargs, "min_interval": DEFAULT_MIN_INTERVAL,
                 }))
-                if tool_name != "search_docs":
+                # Each new release adds a publication with the same title, so that listing may grow.
+                if tool_name in ("get_toc", "read_page"):
                     assert baseline_match, f"Pinned {tool_name} identity drift on {host}"
+            if tool_name == "list_publications":
+                assert fingerprints["compact"] == fingerprints["url"]
             print("COMPARISON " + json.dumps({
                 "host": host, "tool": tool_name,
                 "paired_identity_match": fingerprints["compact"] == fingerprints["url"],
