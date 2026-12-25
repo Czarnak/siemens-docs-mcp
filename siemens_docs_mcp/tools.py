@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 
 from bs4 import BeautifulSoup
@@ -20,6 +20,13 @@ from siemens_docs_mcp.catalog import (
 from siemens_docs_mcp.client import FluidtopicsClient, FluidtopicsError
 from siemens_docs_mcp.content import fetch_soup
 from siemens_docs_mcp.converter import Block, LinkRewrite, html_to_blocks
+from siemens_docs_mcp.images import (
+    ImageData,
+    ImageError,
+    image_label,
+    load_image,
+    mark_images,
+)
 from siemens_docs_mcp.reading import (
     READ_MODES,
     ReadMode,
@@ -52,6 +59,7 @@ MAX_PUBLICATIONS = 50
 MIN_CHARS, MAX_CHARS = 1000, 100_000
 MAX_PAGES = 10  # read_page: at the default max_chars, every page still gets 2000 characters
 MAX_DEPTH = 6
+MAX_IMAGES = 5  # per call: each picture costs an agent far more context than its label
 MAX_TOC_LINES = 500
 # Scoped search: the upstream metadata key holding a hit's map id (verified live on both hosts, 2026-11-05).
 PUBLICATION_FILTER_KEY = "ft:publicationId"
@@ -387,6 +395,37 @@ def _reading_args(
 
 
 @dataclass(frozen=True)
+class _Page:
+    """Where a topic is: what fetching it and writing its provenance header need."""
+
+    target: Resolved  # content_id is always set
+    info: MapInfo
+    title: str
+    titles: list[str]  # root-to-topic path
+    source: str  # the reference shown in the header
+
+
+def _locate_page(catalog: Catalog, url: str, reference_format: ReferenceFormat) -> _Page:
+    res = catalog.resolve(url)
+    try:
+        info = catalog.maps(res.host)[res.map_id]
+    except KeyError:
+        raise CatalogError(f"Publication {res.map_id} not found on {res.host}.") from None
+    root = catalog.toc(res.host, res.map_id)
+    content_id = res.content_id or root.content_id or root.children[0].content_id
+    path = find_path(root, content_id)
+    # The link may have named the tocId; the TOC node has the content id.
+    target = Resolved(res.host, res.map_id, path[-1].content_id if path else content_id)
+    if reference_format == "compact":
+        source = catalog.compact_ref(target)
+    else:
+        source = catalog.reader_url(res.host, res.map_id, path[-1]) if path else catalog.id_url(target)
+    if not path:
+        return _Page(target, info, "(untitled topic)", [info.title], source)
+    return _Page(target, info, path[-1].title, [p.title or info.title for p in path], source)
+
+
+@dataclass(frozen=True)
 class _PageView:
     """One page, loaded and reduced to what was asked for, but not yet cut to a size."""
 
@@ -400,42 +439,24 @@ class _PageView:
 def _load_view(
     catalog: Catalog, url: str, section: int | str | None, mode: ReadMode, reference_format: ReferenceFormat,
 ) -> _PageView:
-    res = catalog.resolve(url)
-    try:
-        info = catalog.maps(res.host)[res.map_id]
-    except KeyError:
-        raise CatalogError(f"Publication {res.map_id} not found on {res.host}.") from None
-    root = catalog.toc(res.host, res.map_id)
-    content_id = res.content_id or root.content_id or root.children[0].content_id
-    path = find_path(root, content_id)
-    if path:
-        content_id = path[-1].content_id  # the link may have named the tocId
-        title = path[-1].title
-        source = (
-            catalog.compact_ref(Resolved(res.host, res.map_id, content_id))
-            if reference_format == "compact" else catalog.reader_url(res.host, res.map_id, path[-1])
-        )
-        titles = [p.title or info.title for p in path]
-    else:
-        title = "(untitled topic)"
-        target = Resolved(res.host, res.map_id, content_id)
-        source = catalog.compact_ref(target) if reference_format == "compact" else catalog.id_url(target)
-        titles = [info.title]
-    soup = fetch_soup(catalog.client(res.host), res.map_id, content_id)
+    page = _locate_page(catalog, url, reference_format)
+    res = page.target
+    soup = fetch_soup(catalog.client(res.host), res.map_id, res.content_id)
     body = []
     if soup:
+        mark_images(soup)
         access = catalog.access_targets(res.host, res.map_id, [a["href"] for a in soup.find_all("a", href=True)])
         body = html_to_blocks(soup, link=_body_link(catalog, reference_format, res.host, access), images=False)
-    full = [Block("heading", f"# {title}", 1), *(body or [Block("paragraph", "*No content available.*")])]
+    full = [Block("heading", f"# {page.title}", 1), *(body or [Block("paragraph", "*No content available.*")])]
     if mode == "outline":
-        return _PageView(info, titles, source, [], render_outline(len(view_text(full)), outline_rows(body)))
+        return _PageView(page.info, page.titles, page.source, [], render_outline(len(view_text(full)), outline_rows(body)))
     view = full if section is None else select_sections(body, section)
     if mode == "code":
         view = code_view(body if section is None else view)
         if not view:
             note = "No code blocks on this page." if section is None else "No code blocks in the selected sections."
-            return _PageView(info, titles, source, [], note)
-    return _PageView(info, titles, source, view)
+            return _PageView(page.info, page.titles, page.source, [], note)
+    return _PageView(page.info, page.titles, page.source, view)
 
 
 def _load_batch(
@@ -527,6 +548,41 @@ def read_page(
     if chunk.next_offset is not None:
         text += "\n\n" + render_continuation(chunk.next_offset, section, mode, reference_format)
     return render_page(page.info, page.path, page.source, text)
+
+
+def read_images(
+    catalog: Catalog, url: str | list[str], numbers: Sequence[int], *, reference_format: ReferenceFormat = "compact",
+) -> list[str | ImageData]:
+    """The images of one topic by the numbers in its text: a header, then a label before each picture.
+
+    An image that cannot be returned is explained in its label, so the others still arrive.
+    """
+    validate_reference_format(reference_format)
+    numbers = list(dict.fromkeys(numbers))
+    if len(numbers) > MAX_IMAGES:
+        raise ValueError(f"images takes at most {MAX_IMAGES} numbers per call, got {len(numbers)}")
+    urls = [url] if isinstance(url, str) else url
+    if len(urls) != 1:
+        raise ValueError("images works for one page only: every page numbers its own pictures.")
+    page = _locate_page(catalog, urls[0], reference_format)
+    client = catalog.client(page.target.host)
+    soup = fetch_soup(client, page.target.map_id, page.target.content_id)
+    found = {image.number: image for image in mark_images(soup)} if soup else {}
+    missing = [n for n in numbers if n not in found]
+    if missing:
+        have = f"its images are numbered 1-{len(found)}" if found else "it has no images"
+        raise ValueError(f"No image {', '.join(map(str, missing))} on this page; {have}.")
+    parts: list[str | ImageData] = [render_page(page.info, page.titles, page.source, "").rstrip()]
+    for number in numbers:
+        label = image_label(found[number])
+        try:
+            image = load_image(client, found[number])
+        except (ImageError, FluidtopicsError) as exc:
+            parts.append(f"[{label}] is not available: {exc}")
+            continue
+        size = f" ({image.size[0]}x{image.size[1]})" if image.size else ""
+        parts += [f"[{label}]{size}", image]
+    return parts
 
 
 def get_toc(catalog: Catalog, url: str, depth: int = 2, *, reference_format: ReferenceFormat = "compact") -> str:

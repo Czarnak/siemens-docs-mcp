@@ -271,6 +271,19 @@ def test_reading_measurements():
 
 
 @pytest.mark.live
+@pytest.mark.parametrize("url", [
+    "tia:qnRH1vvNqqs1UMuHyWTOHw/jIVIOdZOZ8iUP85EzlNCtQ",  # TON timing diagram: embedded, no alt text
+    "iox:7HDTtDzW1nwtvQntipeuFg/PLPHzP1dHA7lpN2CZmkN6w",  # architecture overview: separate download
+])
+def test_diagram_can_be_found_and_read(url):
+    cat = Catalog(DEFAULT_HOSTS, lambda h: FluidtopicsClient(h, DEFAULT_MIN_INTERVAL))
+    assert "[image 1" in tools.read_page(cat, url)
+    _, label, image = tools.read_images(cat, url, [1])
+    print(f"{url} {label}, {len(image.data)} bytes")
+    assert image.format == "png" and min(image.size) > 100
+
+
+@pytest.mark.live
 def test_batch_reading():
     """Pages from both hosts in one call; every cut page continues where it stopped."""
     urls = [page["url"] for page in json.loads(READING_MANIFEST.read_text(encoding="utf-8"))["pages"]]

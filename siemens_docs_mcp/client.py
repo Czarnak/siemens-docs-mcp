@@ -148,6 +148,10 @@ class FluidtopicsClient:
         )
         return resp.text
 
+    def get_resource(self, path: str) -> bytes:
+        """Return the bytes of a file, such as an image, by its absolute path on this host."""
+        return self._request("GET", path).content
+
     def search(
         self,
         query: str,

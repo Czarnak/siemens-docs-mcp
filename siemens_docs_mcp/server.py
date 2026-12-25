@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Literal
 
 from mcp.server import MCPServer
+from mcp.server.mcpserver import Image
 from mcp.server.mcpserver.exceptions import ToolError
 
 from siemens_docs_mcp import tools
@@ -96,6 +97,8 @@ chapter. Leave out `product` and `version` then.
 Reading:
 - For long pages, call `read_page` with `mode`='outline' first, then pass a heading or its number as `section`.
 - `mode`='code' returns only the code blocks.
+- [image 2] or [icon 2] in the text marks a picture. Pass `images`=[2] to see it, for example a timing or \
+wiring diagram.
 - To read several pages, pass a list of references as `url` in one call. `section` and `mode` apply to every page.
 
 References: results give compact references, <prefix>:<mapId> for a publication and \
@@ -150,12 +153,15 @@ def build_server(catalog: Catalog, settings: Settings) -> MCPServer:
                 reference_format=reference_format, default_version=settings.version,
             )
 
-    @server.tool(description=(
+    # No output schema: it would repeat the page text as structured content, and clients that prefer structured
+    # content would never show the images.
+    @server.tool(structured_output=False, description=(
         f"Read a documentation page, or up to {tools.MAX_PAGES} at once with a list in `url`, as Markdown with a "
-        "header (publication, version, breadcrumb, reference). Several pages share `max_chars`. "
+        "provenance header. Several pages share `max_chars`. "
         "mode='outline' lists numbered headings with sizes. `section` takes an outline number or heading text "
         "('Program code' also matches 'Program code: …') and returns only matching sections. mode='code' returns "
-        "only code blocks under their headings and combines with `section`. Long results end with the exact "
+        "only code blocks under their headings and combines with `section`. images=[2] returns the picture "
+        f"marked [image 2] or [icon 2] (max {tools.MAX_IMAGES}). Long results end with the exact "
         f"arguments to continue. {_REF_DOC}"
     ))
     def read_page(
@@ -165,8 +171,12 @@ def build_server(catalog: Catalog, settings: Settings) -> MCPServer:
         reference_format: ReferenceFormat = "compact",
         section: int | str | None = None,
         mode: Literal["full", "outline", "code"] = "full",
-    ) -> str:
+        images: list[int] | None = None,
+    ) -> str | list[str | Image]:
         with _tool_errors():
+            if images:
+                parts = tools.read_images(catalog, url, images, reference_format=reference_format)
+                return [p if isinstance(p, str) else Image(data=p.data, format=p.format) for p in parts]
             return tools.read_page(
                 catalog, url, offset, max_chars, reference_format=reference_format, section=section, mode=mode,
             )
