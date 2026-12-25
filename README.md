@@ -52,7 +52,7 @@ pip install siemens-docs-mcp
 siemens-docs-setup
 ```
 
-Requires Python 3.11+. Either way you get three commands: `siemens-docs-mcp` (the MCP server), `siemens-docs-setup`
+Requires Python 3.11.5+. Either way you get three commands: `siemens-docs-mcp` (the MCP server), `siemens-docs-setup`
 (adds the server to your agents) and `siemens-docs-export` (the Markdown exporter).
 
 ### From source
