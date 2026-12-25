@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import difflib
+import functools
 import logging
 import re
 import threading
@@ -9,10 +10,11 @@ import time
 from collections import Counter
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
-from typing import Literal
+from typing import Literal, TypeVar
 from urllib.parse import SplitResult, parse_qsl, unquote, urlsplit
 
 from siemens_docs_mcp.client import FluidtopicsClient, FluidtopicsError
+from siemens_docs_mcp.store import MapStore
 from siemens_docs_mcp.toc import TocPage, iter_pages, parse_toc
 from siemens_docs_mcp.versions import version_key
 
@@ -20,10 +22,15 @@ log = logging.getLogger(__name__)
 
 HOST_ALIASES = {"tia": "docs.tia.siemens.cloud", "iox": "docs.industrial-operations-x.siemens.cloud"}
 ReferenceFormat = Literal["compact", "url"]
+_T = TypeVar("_T")
 
 TIA_VERSION_KEY = "tia:SoftwareVersionFilter"
 SW_VERSION_KEY = "SoftwareVersion"
 _VERSION_KEYS = (TIA_VERSION_KEY, SW_VERSION_KEY)
+# The only metadata the catalog keeps, in memory and on disk. Anything it reads from a map must be listed here.
+_MAP_KEYS = (*_VERSION_KEYS, "Product", "ft:locale", "ft:prettyUrl", "ft:clusterId", "ft:lastPublication")
+# A saved list older than the TTL is still used up to this age, while a newer one downloads in the background.
+_MAX_SAVED_AGE = 7 * 86400
 _CONTENT_ID = re.compile(r"[\w~.-]+")
 # Image and download links in page bodies; their URLs are useless to an agent.
 _ATTACHMENT_PATH = re.compile(r"/viewer/attachment/|/api/khub/maps/[^/]+/resources/")
@@ -38,6 +45,28 @@ _COMPACT_REF = re.compile(r"([\w.-]+):([\w~.-]+)(?:/([\w~.-]+))?")
 
 class CatalogError(ValueError):
     """Raised for unknown hosts, unresolvable URLs, and unknown filter values."""
+
+
+class _NotListedError(CatalogError):
+    """The publication list of ``host`` lacks a value; a newer list may have it."""
+
+    def __init__(self, host: str, message: str) -> None:
+        super().__init__(message)
+        self.host = host
+
+
+def _retry_if_not_listed(method: Callable[..., _T]) -> Callable[..., _T]:
+    """Repeat a Catalog lookup once with a newly downloaded list if the list from disk lacks the value."""
+    @functools.wraps(method)
+    def lookup(self: Catalog, *args: object, **kwargs: object) -> _T:
+        try:
+            return method(self, *args, **kwargs)
+        except _NotListedError as exc:
+            if not self._replace_saved(exc.host):
+                raise
+            return method(self, *args, **kwargs)
+
+    return lookup
 
 
 def validate_reference_format(value: str) -> ReferenceFormat:
@@ -73,6 +102,17 @@ def _meta(raw: dict) -> dict[str, list[str]]:
 def _first(meta: dict[str, list[str]], key: str) -> str:
     values = meta.get(key) or []
     return values[0] if values else ""
+
+
+def _trim(raw: dict) -> dict:
+    """``raw`` with only the fields the catalog uses: about a tenth of what the host sends."""
+    return {
+        "id": raw["id"],
+        "title": raw.get("title", ""),
+        "metadata": [
+            {"key": m["key"], "values": m.get("values") or []} for m in raw.get("metadata", []) if m["key"] in _MAP_KEYS
+        ],
+    }
 
 
 def _map_info(raw: dict) -> MapInfo:
@@ -143,15 +183,20 @@ class Catalog:
         client_factory: Callable[[str], FluidtopicsClient],
         ttl_seconds: float = 86400,
         clock: Callable[[], float] = time.monotonic,
+        store: MapStore | None = None,
     ) -> None:
         self.hosts: tuple[str, ...] = tuple(h.lower() for h in hosts)
         self._factory = client_factory
         self._ttl = ttl_seconds
         self._clock = clock
+        self._store = store
         # ponytail: global lock serializes cold catalog loads across hosts; per-host locks if that hurts
         self._lock = threading.RLock()  # re-entrant: maps()/toc() call client() while holding it
         self._clients: dict[str, FluidtopicsClient] = {}
         self._maps: dict[str, tuple[float, dict[str, MapInfo]]] = {}
+        # Hosts whose list came from disk, with the time it was saved, and their running background downloads.
+        self._saved_at: dict[str, float] = {}
+        self._refreshing: dict[str, threading.Thread] = {}
         # Raw distinct version values per host per key (a map can carry both keys).
         self._versions: dict[str, dict[str, list[str]]] = {}
         # Raw version values per host per map id per key, for filter().
@@ -184,32 +229,83 @@ class Catalog:
             cached = self._maps.get(host)
             if cached and self._fresh(cached[0]):
                 return cached[1]
-            raws = self.client(host).list_maps()
-            infos = {m.id: m for m in map(_map_info, raws)}
-            versions: dict[str, list[str]] = {k: [] for k in _VERSION_KEYS}
-            per_map: dict[str, dict[str, str]] = {}
-            for raw in raws:
-                meta = _meta(raw)
-                per_map[raw["id"]] = {}
-                for key in _VERSION_KEYS:
-                    v = _first(meta, key)
-                    if v:
-                        per_map[raw["id"]][key] = v
-                        if v not in versions[key]:
-                            versions[key].append(v)
-            self._versions[host] = versions
-            self._map_versions[host] = per_map
-            counts = Counter(m.pretty_url.lower() for m in infos.values() if m.pretty_url)
-            self._shared[host] = {p for p, n in counts.items() if n > 1}
-            self._maps[host] = (self._clock(), infos)
-            return infos
+            saved = self._store.load(host, _MAP_KEYS) if self._store else None
+            if saved and saved.age <= _MAX_SAVED_AGE:
+                self._index(host, saved.maps)
+                self._saved_at[host] = saved.saved_at
+                if saved.age > self._ttl:
+                    self._refresh_in_background(host)
+                return self._maps[host][1]
+            self._index(host, self._download(self.client(host)))
+            self._saved_at.pop(host, None)
+            return self._maps[host][1]
+
+    def _download(self, client: FluidtopicsClient) -> list[dict]:
+        raws = [_trim(raw) for raw in client.list_maps()]
+        if self._store and raws:
+            self._store.save(client.host, _MAP_KEYS, raws)
+        return raws
+
+    def _refresh_in_background(self, host: str) -> None:
+        """Download a newer list for the next session, without making the current call wait.
+
+        This session keeps the list it started with, so the lookups of one tool call always see the same list.
+        _replace_saved() switches to the new one when something is missing.
+        """
+        client = self.client(host)
+
+        def work() -> None:
+            try:
+                self._download(client)
+            except Exception as exc:  # noqa: BLE001 - nobody waits for the result, and the old list still works
+                log.warning("Could not refresh the catalog of %s: %s", host, exc)
+
+        # A daemon thread does not keep the server alive when the client disconnects.
+        thread = threading.Thread(target=work, name=f"catalog-{host}", daemon=True)
+        self._refreshing[host] = thread
+        thread.start()
+
+    def _replace_saved(self, host: str) -> bool:
+        """Swap a list that came from disk for a current one; False if this session downloaded its list itself."""
+        with self._lock:
+            loaded = self._saved_at.get(host)
+            if self._store is None or loaded is None:
+                return False
+            if thread := self._refreshing.pop(host, None):
+                thread.join()  # do not download the same list twice; the thread never takes self._lock
+            saved = self._store.load(host, _MAP_KEYS)
+            newer = saved and saved.saved_at > loaded  # from the thread above, or from another session
+            self._index(host, saved.maps if newer else self._download(self.client(host)))
+            del self._saved_at[host]
+            return True
+
+    def _index(self, host: str, raws: list[dict]) -> None:
+        """Make ``raws`` the publication list of ``host``."""
+        infos = {m.id: m for m in map(_map_info, raws)}
+        versions: dict[str, list[str]] = {k: [] for k in _VERSION_KEYS}
+        per_map: dict[str, dict[str, str]] = {}
+        for raw in raws:
+            meta = _meta(raw)
+            per_map[raw["id"]] = {}
+            for key in _VERSION_KEYS:
+                v = _first(meta, key)
+                if v:
+                    per_map[raw["id"]][key] = v
+                    if v not in versions[key]:
+                        versions[key].append(v)
+        self._versions[host] = versions
+        self._map_versions[host] = per_map
+        counts = Counter(m.pretty_url.lower() for m in infos.values() if m.pretty_url)
+        self._shared[host] = {p for p, n in counts.items() if n > 1}
+        self._maps[host] = (self._clock(), infos)
 
     @staticmethod
-    def _unknown(host: str, label: str, value: str, known: list[str]) -> CatalogError:
+    def _unknown(host: str, label: str, value: str, known: list[str]) -> _NotListedError:
         close = difflib.get_close_matches(value, known, n=5, cutoff=0.5)
         hint = f"Close matches: {close}" if close else f"Valid values include: {known[:10]}"
-        return CatalogError(f"Unknown {label} {value!r} on {host}. {hint}")
+        return _NotListedError(host.lower(), f"Unknown {label} {value!r} on {host}. {hint}")
 
+    @_retry_if_not_listed
     def canonical_locale(self, host: str, value: str) -> str:
         values = sorted({m.locale for m in self.maps(host).values()} - {""})
         for v in values:
@@ -217,6 +313,7 @@ class Catalog:
                 return v
         raise self._unknown(host, "locale", value, values)
 
+    @_retry_if_not_listed
     def product_labels(self, host: str, value: str) -> list[str]:
         """Every product label that equals ``value`` ignoring case and spaces ("TIA Portal", "TIAPortal")."""
         known = sorted({m.product for m in self.maps(host).values()} - {""})
@@ -225,6 +322,7 @@ class Catalog:
             raise self._unknown(host, "product", value, known)
         return labels
 
+    @_retry_if_not_listed
     def version_labels(self, host: str, value: str) -> tuple[str, list[str]]:
         """The metadata key to filter on, and all its labels that mean version ``value``.
 
@@ -255,16 +353,17 @@ class Catalog:
         locale: str | None = None,
         title_contains: str | None = None,
     ) -> list[MapInfo]:
+        # Look up all labels before reading the list: a failed lookup can replace the list.
+        products = None if product is None else self.product_labels(host, product)
+        loc = None if locale is None else self.canonical_locale(host, locale)
+        key, labels = ("", []) if version is None else self.version_labels(host, version)
         result = list(self.maps(host).values())
-        if product is not None:
-            products = self.product_labels(host, product)
+        if products is not None:
             result = [m for m in result if m.product in products]
-        if locale is not None:
-            loc = self.canonical_locale(host, locale)
+        if loc is not None:
             result = [m for m in result if m.locale == loc]
         if version is not None:
             # Match the version shown in the listing as well, so a publication filed under the other key is found.
-            key, labels = self.version_labels(host, version)
             same = _version_matcher(version)
             per_map = self._map_versions[host.lower()]
             result = [m for m in result if same(m.version) or per_map[m.id].get(key) in labels]
@@ -273,13 +372,25 @@ class Catalog:
             result = [m for m in result if needle in m.title.lower()]
         return sorted(result, key=lambda m: (m.title, m.id))  # the id keeps equal titles in a fixed order for paging
 
+    @_retry_if_not_listed
     def toc(self, host: str, map_id: str) -> TocPage:
+        return self._toc(host, map_id)
+
+    def _toc(self, host: str, map_id: str) -> TocPage:
         key = (self._check_host(host), map_id)
         with self._lock:
             cached = self._tocs.get(key)
             if cached and self._fresh(cached[0]):
                 return cached[1]
-            root = parse_toc(self.client(host).get_pages(map_id))
+            try:
+                root = parse_toc(self.client(host).get_pages(map_id))
+            except FluidtopicsError as exc:
+                if exc.status != 404:
+                    raise
+                # Siemens removed the publication after the list was made, so the list is out of date.
+                raise _NotListedError(
+                    key[0], f"Publication {map_id} is no longer on {host}. Use list_publications to find a current one."
+                ) from exc
             self._tocs[key] = (self._clock(), root)
             return root
 
@@ -290,6 +401,7 @@ class Catalog:
             return self._parse_compact_ref(value).host
         return self._check_host(urlsplit(value).hostname or "")
 
+    @_retry_if_not_listed
     def resolve(self, url: str) -> Resolved:
         failure = CatalogError(
             f"Could not resolve {url}. Use search_docs or list_publications to find a valid reader URL."
@@ -298,7 +410,7 @@ class Catalog:
         if "://" not in value and not value.startswith("//"):
             target = self._parse_compact_ref(value)
             if target.map_id not in self.maps(target.host):
-                raise failure
+                raise _NotListedError(target.host, str(failure))
             return target
         parts = urlsplit(url.strip())
         host = self._check_host(parts.hostname or "")
@@ -330,10 +442,10 @@ class Catalog:
         for m in matches:
             if low == m.pretty_url.lower():
                 return Resolved(host, m.id, None)
-            for page in iter_pages(self.toc(host, m.id)):
+            for page in iter_pages(self._toc(host, m.id)):
                 if page.pretty_url.lower() == target:
                     return Resolved(host, m.id, page.content_id)
-        raise failure
+        raise _NotListedError(host, str(failure))
 
     def _parse_compact_ref(self, value: str) -> Resolved:
         match = _COMPACT_REF.fullmatch(value)
