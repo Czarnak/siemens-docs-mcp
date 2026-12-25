@@ -25,10 +25,11 @@ as well.
 
 | Path | Covers |
 | --- | --- |
-| `siemens_docs_mcp/server.py`, `tools.py` | The MCP server and the four tools (`search_docs`, `read_page`, `get_toc`, `list_publications`) |
+| `siemens_docs_mcp/server.py`, `tools.py` | The MCP server and the five tools (`search_docs`, `read_page`, `get_toc`, `list_publications`, `read_datasheet`) |
 | `siemens_docs_mcp/cli.py`, `writer.py`, `configs/` | The `siemens-docs-export` command, its YAML config, and the Markdown file writer |
 | `siemens_docs_mcp/converter.py`, `content.py` | HTML cleaning and HTML-to-Markdown conversion |
 | `siemens_docs_mcp/images.py` | Numbering the pictures on a page and loading them |
+| `siemens_docs_mcp/datasheets.py`, `datasheet_text.py` | The client for product datasheets, and turning structured or PDF datasheets into text |
 | `siemens_docs_mcp/client.py`, `catalog.py`, `store.py`, `toc.py` | The Fluid Topics HTTP client, the per-host publication catalog, its copy on disk, and TOC parsing |
 | `tests/` | pytest suite; HTML samples used by the converter tests live in `tests/fixtures/` |
 

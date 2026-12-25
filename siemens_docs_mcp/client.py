@@ -39,7 +39,7 @@ class FluidtopicsError(Exception):
         self.status = status
 
 
-def _backoff_seconds(resp: httpx.Response) -> float:
+def backoff_seconds(resp: httpx.Response) -> float:
     """Seconds to wait before retrying: Retry-After (capped), else 2 s."""
     try:
         value = float(resp.headers.get("Retry-After", ""))
@@ -121,7 +121,7 @@ class FluidtopicsClient:
             self._ensure_session()
             resp = self._send(method, path, **kw)
         elif resp.status_code == 429 or resp.status_code >= 500:
-            self._sleep(_backoff_seconds(resp))
+            self._sleep(backoff_seconds(resp))
             resp = self._send(method, path, **kw)
         if not resp.is_success:
             raise FluidtopicsError(resp.status_code, f"{method} {path} -> HTTP {resp.status_code}")

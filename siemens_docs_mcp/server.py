@@ -22,6 +22,7 @@ from siemens_docs_mcp.catalog import (
     ReferenceFormat,
 )
 from siemens_docs_mcp.client import FluidtopicsClient, FluidtopicsError
+from siemens_docs_mcp.datasheets import DatasheetClient, DatasheetError
 from siemens_docs_mcp.store import MapStore, default_cache_dir
 
 log = logging.getLogger(__name__)
@@ -101,6 +102,10 @@ Reading:
 wiring diagram.
 - To read several pages, pass a list of references as `url` in one call. `section` and `mode` apply to every page.
 
+Hardware:
+- `read_datasheet` gives the technical data of a product. For wiring and configuration, search its quoted \
+article number in the manuals.
+
 References: results give compact references, <prefix>:<mapId> for a publication and \
 <prefix>:<mapId>/<contentId> for a topic. Every `url` and `scope` accepts them, as well as reader URLs. \
 Prefixes are {', '.join(f'{prefix}={host}' for prefix, host in HOST_ALIASES.items())}, or any allowed full hostname. \
@@ -114,14 +119,15 @@ def _tool_errors() -> Iterator[None]:
     """Map expected failures to ToolError so the message reaches the agent without a traceback."""
     try:
         yield
-    except (CatalogError, FluidtopicsError, ValueError) as exc:
+    except (CatalogError, FluidtopicsError, DatasheetError, ValueError) as exc:
         raise ToolError(str(exc)) from None
     except Exception as exc:  # API shape drift etc.: name the failure instead of a bare "Error executing tool"
         log.exception("Unexpected tool failure")
         raise ToolError(f"Unexpected error ({type(exc).__name__}): {exc}") from None
 
 
-def build_server(catalog: Catalog, settings: Settings) -> MCPServer:
+def build_server(catalog: Catalog, settings: Settings, datasheets: DatasheetClient | None = None) -> MCPServer:
+    datasheets = datasheets or DatasheetClient()
     hosts_doc = f"Allowed hosts: {', '.join(settings.hosts)} (default: {settings.hosts[0]})."
     server = MCPServer("siemens-docs-mcp", instructions=_instructions(settings))
 
@@ -207,6 +213,15 @@ def build_server(catalog: Catalog, settings: Settings) -> MCPServer:
                 catalog, host or settings.hosts[0], locale or settings.locale, product, version, title_contains, offset,
                 reference_format=reference_format,
             )
+
+    @server.tool(structured_output=False, description=(
+        "Technical data of a Siemens hardware product (ratings, currents, dimensions, ...). `product` is an article "
+        "number such as 6ES7131-6BF01-0BA0, or a description or partial number to get matching article numbers. "
+        "`section` returns only sections whose name contains this text, e.g. 'supply voltage'."
+    ))
+    def read_datasheet(product: str, section: str | None = None) -> str:
+        with _tool_errors():
+            return tools.read_datasheet(datasheets, product, section, settings.locale)
 
     return server
 

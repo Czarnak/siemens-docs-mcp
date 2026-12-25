@@ -10,6 +10,7 @@ import pytest
 from siemens_docs_mcp import tools
 from siemens_docs_mcp.catalog import Catalog, Resolved
 from siemens_docs_mcp.client import FluidtopicsClient
+from siemens_docs_mcp.datasheets import DatasheetClient
 from siemens_docs_mcp.server import DEFAULT_HOSTS, DEFAULT_LOCALE, DEFAULT_MIN_INTERVAL
 from siemens_docs_mcp.toc import find_path, iter_pages
 
@@ -300,3 +301,14 @@ def test_batch_reading():
         for url, offset in cuts:
             assert f"> Source: {url}\n" in tools.read_page(cat, url, offset=int(offset))
         print("BATCH " + json.dumps({"pages": len(urls), "cut": len(cuts), "chars": len(out)}))
+
+
+@pytest.mark.live
+@pytest.mark.parametrize("number,expected", [
+    ("6ES7131-6BF01-0BA0", "- permissible range, lower limit (DC): 19.2 V"),  # structured data
+    ("6SL3210-1KE11-8AF2", "Conductor cross-section | 1.00 ... 2.50 mm² (AWG 18 ... AWG 14)"),  # PDF only
+])
+def test_datasheet(number, expected):
+    with DatasheetClient() as client:
+        assert expected in tools.read_datasheet(client, number)
+        assert number in tools.read_datasheet(client, number.rsplit("-", 1)[0])  # partial number lists articles

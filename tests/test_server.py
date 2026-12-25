@@ -3,7 +3,7 @@ from mcp import Client
 
 from siemens_docs_mcp.server import DEFAULT_HOSTS, Settings, build_server, load_settings
 
-TOOLS = {"search_docs", "read_page", "get_toc", "list_publications"}
+TOOLS = {"search_docs", "read_page", "get_toc", "list_publications", "read_datasheet"}
 
 
 def test_load_settings_defaults():
@@ -34,6 +34,8 @@ async def test_tools_registered(server):
     assert {t.name for t in tools} == TOOLS
     for tool in tools:
         properties = tool.input_schema["properties"]
+        if tool.name == "read_datasheet":  # products have article numbers, not references
+            continue
         assert properties["reference_format"]["enum"] == ["compact", "url"]
         assert properties["reference_format"]["default"] == "compact"
         if tool.name in {"read_page", "get_toc"}:

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 
@@ -20,6 +21,19 @@ from siemens_docs_mcp.catalog import (
 from siemens_docs_mcp.client import FluidtopicsClient, FluidtopicsError
 from siemens_docs_mcp.content import fetch_soup
 from siemens_docs_mcp.converter import Block, LinkRewrite, html_to_blocks
+from siemens_docs_mcp.datasheet_text import (
+    pdf_text,
+    render_articles,
+    render_header,
+    render_values,
+)
+from siemens_docs_mcp.datasheets import (
+    LANGUAGES,
+    Datasheet,
+    DatasheetClient,
+    DatasheetError,
+    ProductNotFound,
+)
 from siemens_docs_mcp.images import (
     ImageData,
     ImageError,
@@ -68,6 +82,9 @@ SCOPE_PAGE_SIZE = 100
 MAX_SCOPE_PAGES = 3
 # Some Industrial Operations X pages exist in 16 versions; the rest are reachable with a version filter.
 MAX_OTHER_VERSIONS = 3
+MAX_DATASHEET_CHARS = 20_000  # as read_page by default; a CPU datasheet is about this long
+# Start of a Siemens article number without spaces, such as 6ES7131-6BF01-0BA0 or 3RV2021.
+_ARTICLE_NUMBER = re.compile(r"\d[A-Z]{2}\d[-0-9A-Z]*")
 
 
 def _search_reference(catalog: Catalog, host: str, topic: dict, reference_format: ReferenceFormat) -> str:
@@ -608,3 +625,52 @@ def get_toc(catalog: Catalog, url: str, depth: int = 2, *, reference_format: Ref
 
     walk(start, 0)
     return render_toc(rows[:MAX_TOC_LINES], len(rows) > MAX_TOC_LINES, MAX_TOC_LINES)
+
+
+def _article_number(product: str) -> str | None:
+    """``product`` as an article number, or None when it is a description.
+
+    Article numbers are often printed with a space (6ES7 131-6BF01-0BA0), and options may follow "-Z".
+    """
+    number, z, options = product.upper().partition("-Z")
+    words = number.split()
+    if all(any(c.isdigit() for c in word) for word in words) and _ARTICLE_NUMBER.fullmatch("".join(words)):
+        return "".join(words) + z + options
+    return None
+
+
+def _pdf_datasheet(client: DatasheetClient, sheet: Datasheet, section: str | None) -> str:
+    if sheet.pdf_url is None:
+        return "Siemens publishes no technical data for this product, only the catalog entry above. Do not guess values."
+    try:
+        text = pdf_text(client.get_pdf(sheet.pdf_url))
+    except (DatasheetError, ValueError) as exc:
+        return f"Siemens publishes this datasheet only as a PDF, and it could not be read: {exc}. Do not guess values."
+    whole = "`section` does not apply to PDFs, so this is all of it; " if section else ""
+    return f"[text of the PDF datasheet; {whole}check important values against the PDF]\n\n{text}"
+
+
+def read_datasheet(client: DatasheetClient, product: str, section: str | None = None, locale: str = "en-US") -> str:
+    """The datasheet of an article number, or the articles that match a description."""
+    product = product.strip()
+    if not product:
+        raise ValueError("product must not be empty.")
+    language = locale.split("-")[0].lower()
+    intro = ""
+    if number := _article_number(product):
+        try:
+            sheet = client.get(number, language if language in LANGUAGES else "en", section)
+        except ProductNotFound as exc:
+            intro = f"{exc} "
+        else:
+            header = render_header(sheet)
+            if not sheet.section_names:
+                return f"{header}\n\n{_pdf_datasheet(client, sheet, section)}"
+            if not sheet.sections:
+                return f'{header}\n\nNo section matches "{section}". Sections: {"; ".join(sheet.section_names)}'
+            return f"{header}\n\n{render_values(sheet, MAX_DATASHEET_CHARS, whole=not section)}"
+    articles, total = client.search(product)
+    if not articles:
+        raise ValueError(f'{intro}No Siemens article matches "{product}". Use a product family, a rating or the start '
+                         "of an article number.")
+    return f"{intro}Articles matching \"{product}\"; pass one number as `product`:\n{render_articles(articles, total)}"
