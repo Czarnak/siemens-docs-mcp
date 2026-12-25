@@ -1,8 +1,9 @@
 # Contributing
 
-Contributions are welcome. This project has two entry points built on one shared core: an MCP
-server (`siemens-docs-mcp`) and a Markdown exporter (`siemens-docs-export`). The
-[README](README.md) describes both; the sections below cover working on the code.
+Contributions are welcome. This project has two entry points built on one shared core, an MCP
+server (`siemens-docs-mcp`) and a Markdown exporter (`siemens-docs-export`), and a setup command
+(`siemens-docs-setup`) that adds the server to AI agents. The
+[README](README.md) describes them; the sections below cover working on the code.
 
 ## Development setup
 
@@ -27,6 +28,7 @@ as well.
 | --- | --- |
 | `siemens_docs_mcp/server.py`, `tools.py` | The MCP server and the four tools (`search_docs`, `read_page`, `get_toc`, `list_publications`) |
 | `siemens_docs_mcp/cli.py`, `writer.py`, `configs/` | The `siemens-docs-export` command, its YAML config, and the Markdown file writer |
+| `siemens_docs_mcp/setup_cli.py`, `agents.py`, `config_files.py`, `launch.py` | The `siemens-docs-setup` command: its questions, the known agents, safe changes to config files, and finding the installed program |
 | `siemens_docs_mcp/converter.py`, `content.py` | HTML cleaning and HTML-to-Markdown conversion |
 | `siemens_docs_mcp/images.py` | Numbering the pictures on a page and loading them |
 | `siemens_docs_mcp/client.py`, `catalog.py`, `store.py`, `toc.py` | The Fluid Topics HTTP client, the per-host publication catalog, its copy on disk, and TOC parsing |
@@ -55,7 +57,8 @@ python -m pytest -q
 ```
 
 CI (`.github/workflows/ci.yml`) runs on every push to `main` and every pull request against it:
-lint, tests, `pip-audit` on the dependencies, and a smoke test of `siemens-docs-export --help`.
+lint, tests on Linux and Windows, `pip-audit` on the dependencies, a smoke test of
+`siemens-docs-export --help`, and a real `siemens-docs-setup` run on Windows.
 The release workflow additionally requires 80% line coverage:
 
 ```bash
@@ -93,6 +96,7 @@ codebase the change is about. Prefer the area names used for issue and PR labels
 | --- | --- |
 | `mcp-server` | The MCP server and its tools |
 | `export-cli` | `siemens-docs-export`, its config, and the file writer |
+| `setup` | `siemens-docs-setup` and the agents it knows |
 | `converter` | HTML cleaning and HTML-to-Markdown conversion |
 | `client` | Fluid Topics client, publication catalog, TOC parsing |
 
