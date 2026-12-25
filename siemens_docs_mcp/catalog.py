@@ -394,6 +394,13 @@ class Catalog:
             self._tocs[key] = (self._clock(), root)
             return root
 
+    def host_of(self, url: str) -> str:
+        """The allowed host a reference names. No network, and no check that the page exists."""
+        value = url.strip()
+        if "://" not in value and not value.startswith("//"):
+            return self._parse_compact_ref(value).host
+        return self._check_host(urlsplit(value).hostname or "")
+
     @_retry_if_not_listed
     def resolve(self, url: str) -> Resolved:
         failure = CatalogError(

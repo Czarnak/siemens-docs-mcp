@@ -315,3 +315,17 @@ def chunk_view(blocks: Sequence[Block], offset: int, max_chars: int) -> Chunk:
     if index >= len(blocks):
         return Chunk("\n\n".join(parts) + "\n", None)
     return Chunk("\n\n".join(parts), starts[index] + rel)
+
+
+def chunk_views(views: Sequence[Sequence[Block]], max_chars: int) -> list[Chunk]:
+    """The first chunk of every view, in the given order, together at most ``max_chars``.
+
+    Shortest view first, each gets an equal share of what is left. A short view leaves the rest of its
+    share to the longer ones, so only views longer than a fair share are cut.
+    """
+    chunks: dict[int, Chunk] = {}
+    left = max_chars
+    for index in sorted(range(len(views)), key=lambda i: len(view_text(views[i]))):
+        chunks[index] = chunk_view(views[index], 0, left // (len(views) - len(chunks)))
+        left -= len(chunks[index].text)
+    return [chunks[i] for i in range(len(views))]
