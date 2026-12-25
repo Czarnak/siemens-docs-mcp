@@ -86,6 +86,7 @@ Reading:
 - `mode`='code' returns only the code blocks.
 - [image 2] or [icon 2] in the text marks a picture. Pass `images`=[2] to see it, for example a timing or \
 wiring diagram.
+- To read several pages, pass a list of references as `url` in one call. `section` and `mode` apply to every page.
 
 References: results give compact references, <prefix>:<mapId> for a publication and \
 <prefix>:<mapId>/<contentId> for a topic. Every `url` and `scope` accepts them, as well as reader URLs. \
@@ -142,7 +143,8 @@ def build_server(catalog: Catalog, settings: Settings) -> MCPServer:
     # No output schema: it would repeat the page text as structured content, and clients that prefer structured
     # content would never show the images.
     @server.tool(structured_output=False, description=(
-        "Read one documentation page as Markdown with a provenance header. "
+        f"Read a documentation page, or up to {tools.MAX_PAGES} at once with a list in `url`, as Markdown with a "
+        "provenance header. Several pages share `max_chars`. "
         "mode='outline' lists numbered headings with sizes. `section` takes an outline number or heading text "
         "('Program code' also matches 'Program code: …') and returns only matching sections. mode='code' returns "
         "only code blocks under their headings and combines with `section`. images=[2] returns the picture "
@@ -150,7 +152,7 @@ def build_server(catalog: Catalog, settings: Settings) -> MCPServer:
         f"arguments to continue. {_REF_DOC}"
     ))
     def read_page(
-        url: str,
+        url: str | list[str],
         offset: int = 0,
         max_chars: int = 20000,
         reference_format: ReferenceFormat = "compact",

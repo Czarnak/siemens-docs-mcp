@@ -128,6 +128,20 @@ def test_read_images_rejects_bad_numbers(catalog, read, html, numbers, message):
         tools.read_images(catalog, PAGE, numbers)
 
 
+def test_read_images_takes_one_page(catalog, read):
+    read(img(embedded(DIAGRAM)))
+    assert tools.read_images(catalog, [PAGE], [1])[2].data == DIAGRAM
+    with pytest.raises(ValueError, match="one page only"):
+        tools.read_images(catalog, [PAGE, "tia:tia2/tia2-ch1"], [1])
+
+
+def test_pages_of_a_batch_number_their_own_images(catalog, fake_tia, read):
+    fake_tia.contents[("tia2", "tia2-ch1")] = img("a.png") + img("b.png")
+    fake_tia.contents[("tia2", "tia2-p1")] = img("c.png")
+    out = tools.read_page(catalog, ["tia:tia2/tia2-ch1", PAGE])
+    assert (out.count("[image 1]"), out.count("[image 2]")) == (2, 1)
+
+
 @pytest.mark.parametrize("src, message", [
     (f"https://evil.example{RESOURCE}/content", "outside"),
     (f"http://{TIA_HOST}{RESOURCE}/content", "outside"),

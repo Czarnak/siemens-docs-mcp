@@ -109,6 +109,15 @@ def render_page(publication: MapInfo, path: Sequence[str], source: str, chunk: s
     return f"{header}\n\n{chunk}"
 
 
+def render_unread_page(reference: str, reason: str) -> str:
+    """Stands in for a page of a batch that could not be read; the reference is the one the caller passed."""
+    return f"> Source: {reference}\n\n[not read — {reason}]"
+
+
+def render_batch(pages: Sequence[str]) -> str:
+    return "\n\n---\n\n".join(page.rstrip("\n") for page in pages)
+
+
 def render_toc(rows: Sequence[tuple[int, str, str]], truncated: bool, limit: int) -> str:
     lines = [f"{'  ' * level}- {title} — {reference}" for level, title, reference in rows]
     if truncated:
@@ -127,10 +136,14 @@ def render_outline(total_chars: int, rows: Sequence[OutlineRow]) -> str:
 
 
 def render_continuation(
-    next_offset: int, section: int | str | None, mode: ReadMode, reference_format: str = "compact"
+    next_offset: int, section: int | str | None, mode: ReadMode, reference_format: str = "compact",
+    url: str | None = None,
 ) -> str:
-    """The exact arguments that return the next chunk of the same view (offsets depend on all of them)."""
-    args = []
+    """The exact arguments that return the next chunk of the same view (offsets depend on all of them).
+
+    ``url`` names the page when the call read several.
+    """
+    args = [] if url is None else [f"url={json.dumps(url, ensure_ascii=False)}"]
     if section is not None:
         args.append(f"section={json.dumps(section, ensure_ascii=False)}")
     if mode != "full":

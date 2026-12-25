@@ -50,7 +50,7 @@ Tools:
 | Tool                | Purpose                                                                   |
 |---------------------|---------------------------------------------------------------------------|
 | `search_docs`       | Full-text search (filter by `product`, `version`, `locale`, `host`, or limit to one publication or topic subtree with `scope`). |
-| `read_page`         | Read one page as Markdown: outline, sections by heading or number, code only, pictures by number; page through with `offset`. |
+| `read_page`         | Read one page, or up to 10 in one call, as Markdown: outline, sections by heading or number, code only, pictures by number; page through with `offset`. |
 | `get_toc`           | Table of contents of a publication or of the subtree under a topic reference. |
 | `list_publications` | List publications, 50 per call (`offset` continues); discover valid `product` / `version` values. |
 
@@ -70,7 +70,8 @@ URLs with `reference_format="url"`). Links between manuals
 (`https://<host>/access?ft:baseId=…` or `ft:clusterId=…`) usually name no version, so `read_page`
 looks them up and points them to the same version as the page being read. This takes one
 extra request on most pages that have them, and results are cached; a link with no page in
-that version keeps its original URL. Other links are unchanged. Exported Markdown is not affected. The CLI continues to use reader URLs in its configuration;
+that version keeps its original URL. Other links are unchanged. Exported Markdown
+is not affected. The CLI continues to use reader URLs in its configuration;
 compact references are an MCP tool interface.
 
 The server also sends the assistant short instructions on searching and reading well, so you
@@ -122,6 +123,12 @@ Pictures appear in the page text as numbered markers, such as `[image 1]` or
 `read_page(url="tia:MyPublication/MyTopic", images=[1, 2])` returns those pictures instead of the
 text, up to 5 per call. Numbers count through the whole page, so they are the same in every section
 and mode. Your MCP client and model must support images to make use of them.
+
+To read several pages in one call, pass a list:
+`read_page(url=["tia:MyPublication/MyClass", "tia:MyPublication/MyExample"])`. `max_chars` then
+covers the text of all pages together: short pages come back whole and long ones share the rest.
+`section` and `mode` apply to every page. A page that cannot be read is reported in its place, and
+a page that was cut ends with the arguments to continue it in a call of its own.
 
 Environment variables:
 

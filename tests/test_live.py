@@ -281,3 +281,22 @@ def test_diagram_can_be_found_and_read(url):
     _, label, image = tools.read_images(cat, url, [1])
     print(f"{url} {label}, {len(image.data)} bytes")
     assert image.format == "png" and min(image.size) > 100
+
+
+@pytest.mark.live
+def test_batch_reading():
+    """Pages from both hosts in one call; every cut page continues where it stopped."""
+    urls = [page["url"] for page in json.loads(READING_MANIFEST.read_text(encoding="utf-8"))["pages"]]
+    urls = urls[:tools.MAX_PAGES]
+    clients = {host: FluidtopicsClient(host, DEFAULT_MIN_INTERVAL) for host in DEFAULT_HOSTS}
+    cat = Catalog(list(DEFAULT_HOSTS), lambda h: clients[h])
+    with contextlib.ExitStack() as stack:
+        for client in clients.values():
+            stack.enter_context(client)
+        out = tools.read_page(cat, urls, max_chars=1000 * len(urls))
+        assert out.count("> Source: ") == len(urls) and "[not read" not in out
+        cuts = re.findall(r'\[truncated — call again with url="([^"]+)", offset=(\d+)\]', out)
+        assert cuts
+        for url, offset in cuts:
+            assert f"> Source: {url}\n" in tools.read_page(cat, url, offset=int(offset))
+        print("BATCH " + json.dumps({"pages": len(urls), "cut": len(cuts), "chars": len(out)}))
