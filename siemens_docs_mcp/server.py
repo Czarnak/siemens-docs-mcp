@@ -27,19 +27,12 @@ DEFAULT_HOSTS = tuple(HOST_ALIASES.values())
 DEFAULT_LOCALE = "en-US"
 DEFAULT_MIN_INTERVAL = 0.3
 
-_URL_DOC = (
-    "Pass reader URLs or compact references in the unchanged `url` parameter. "
-    "Compact forms: <prefix>:<mapId> or <prefix>:<mapId>/<contentId>; "
-    "stable prefixes tia=docs.tia.siemens.cloud and iox=docs.industrial-operations-x.siemens.cloud. "
-    "Any allowed host may also use its full hostname as prefix."
+# Essentials repeated in the tool descriptions, because some MCP clients ignore server instructions.
+_REF_DOC = (
+    "`url` takes a compact reference (tia:<mapId>, tia:<mapId>/<contentId>; prefix tia, iox or a full hostname) "
+    "or a reader URL."
 )
-_REFERENCE_DOC = (
-    "Tool-generated addresses default to compact references; set reference_format='url' for reader URLs."
-)
-_FILTER_DOC = (
-    "`product` (e.g. 'STEP 7', 'WinCC Unified', 'SIMATIC AX') and `version` (e.g. 'V21', '6.1') "
-    "are matched against the catalog; call list_publications to see valid values."
-)
+_FILTER_DOC = "`product` (e.g. 'STEP 7') and `version` (e.g. 'V21') match any spelling in the catalog"
 
 
 @dataclass(frozen=True)
@@ -62,6 +55,36 @@ def load_settings(env: Mapping[str, str]) -> Settings:
     return Settings(hosts, env.get("SIEMENS_DOCS_LOCALE", DEFAULT_LOCALE), interval)
 
 
+def _instructions(settings: Settings) -> str:
+    """Guidance shared by all tools, sent once per session instead of once per tool.
+
+    Most useful advice first: clients may cut long instructions, and extra hosts make the last part longer.
+    """
+    return f"""\
+Search and read Siemens documentation live.
+
+Searching:
+- Use a few keywords, not a full question: any unquoted word can match, so extra words add noise.
+- Put exact names, error codes and phrases in double quotes. A quoted term must appear on the page: \
+TCON "80C8" finds only pages containing 80C8.
+- Results mix product versions. If the version matters, set `version`. Manuals with no version label, or \
+only their product's own version, are then left out, so retry without it if nothing fits.
+- Once you know the right manual, pass its reference as `scope` to search only there, or only below one \
+chapter. Leave out `product` and `version` then.
+- Use `list_publications` to find a manual or valid `product` and `version` values.
+
+Reading:
+- For long pages, call `read_page` with `mode`='outline' first, then pass a heading or its number as `section`.
+- `mode`='code' returns only the code blocks.
+
+References: results give compact references, <prefix>:<mapId> for a publication and \
+<prefix>:<mapId>/<contentId> for a topic. Every `url` and `scope` accepts them, as well as reader URLs. \
+Prefixes are {', '.join(f'{prefix}={host}' for prefix, host in HOST_ALIASES.items())}, or any allowed full hostname. \
+Set `reference_format`='url' to get links a person can open.
+
+Default locale: {settings.locale}. Default host: {settings.hosts[0]}. Allowed hosts: {', '.join(settings.hosts)}."""
+
+
 @contextmanager
 def _tool_errors() -> Iterator[None]:
     """Map expected failures to ToolError so the message reaches the agent without a traceback."""
@@ -76,15 +99,14 @@ def _tool_errors() -> Iterator[None]:
 
 def build_server(catalog: Catalog, settings: Settings) -> MCPServer:
     hosts_doc = f"Allowed hosts: {', '.join(settings.hosts)} (default: {settings.hosts[0]})."
-    server = MCPServer("siemens-docs-mcp")
+    server = MCPServer("siemens-docs-mcp", instructions=_instructions(settings))
 
     @server.tool(description=(
-        f"""Full-text search of Siemens documentation. Returns a numbered Markdown list (1-50 hits via `limit`):
-        title, publication + version, breadcrumb, excerpt and reference, with the total hit count.
-        Pass a result's reference to read_page or get_toc. Set `scope` to a publication or topic reference (same
-        forms as `url`) to search only that publication or topic subtree; host and locale then come from the scope
-        and product/version must be omitted; the header names the scope once and says when a subtree count is
-        partial. {_REFERENCE_DOC} {_URL_DOC} {_FILTER_DOC} {hosts_doc}"""
+        "Full-text search of Siemens documentation. Returns the total hit count and a numbered Markdown list "
+        "(1-50 hits via `limit`): title, publication + version, breadcrumb, excerpt and reference for read_page or "
+        "get_toc. Use keywords, and double quotes around exact names, error codes or phrases. `scope` takes a "
+        "publication or topic reference and searches only inside it; omit product/version then. "
+        f"{_FILTER_DOC}; list_publications shows them. {hosts_doc}"
     ))
     def search_docs(
         query: str,
@@ -108,13 +130,11 @@ def build_server(catalog: Catalog, settings: Settings) -> MCPServer:
             )
 
     @server.tool(description=(
-        f"""Read one documentation page as Markdown with a header (publication, version, breadcrumb, source
-        reference). mode='outline' lists numbered headings with sizes. `section` takes an outline number or heading
-        text (e.g. 'Program code', which also matches 'Program code: …') and returns only matching sections.
-        mode='code' returns only code blocks under their headings and combines with `section`. Long results end
-        with the exact arguments to continue (`offset`, plus `section`/`mode`/`reference_format` when set).
-        Links to other topics on the same host in a page body follow reference_format; images keep only their alt text.
-        {_URL_DOC} {_REFERENCE_DOC} {hosts_doc}"""
+        "Read one documentation page as Markdown with a header (publication, version, breadcrumb, reference). "
+        "mode='outline' lists numbered headings with sizes. `section` takes an outline number or heading text "
+        "('Program code' also matches 'Program code: …') and returns only matching sections. mode='code' returns "
+        "only code blocks under their headings and combines with `section`. Long results end with the exact "
+        f"arguments to continue. {_REF_DOC}"
     ))
     def read_page(
         url: str,
@@ -130,18 +150,16 @@ def build_server(catalog: Catalog, settings: Settings) -> MCPServer:
             )
 
     @server.tool(description=(
-        f"""Show the table of contents (1-6 levels via `depth`) of the publication, or of the subtree under the
-        topic, in `url`: an indented outline, one line per node with title and reference.
-        {_URL_DOC} {_REFERENCE_DOC} {hosts_doc}"""
+        "Table of contents (1-6 levels via `depth`) of the publication, or of the subtree under the topic, in "
+        f"`url`: an indented outline, one line per node with title and reference. {_REF_DOC}"
     ))
     def get_toc(url: str, depth: int = 2, reference_format: ReferenceFormat = "compact") -> str:
         with _tool_errors():
             return tools.get_toc(catalog, url, depth, reference_format=reference_format)
 
     @server.tool(description=(
-        f"""List documentation publications (50 rows from `offset`): title, product, version, locale and reference.
-        Use it to discover valid `product` and `version` values; references are valid input to read_page and
-        get_toc. {_REFERENCE_DOC} {_URL_DOC} {_FILTER_DOC} {hosts_doc}"""
+        "List documentation publications (50 rows from `offset`): title, product, version, locale and reference for "
+        f"read_page, get_toc or a search `scope`. Use it to find valid filter values. {_FILTER_DOC}. {hosts_doc}"
     ))
     def list_publications(
         host: str | None = None,
