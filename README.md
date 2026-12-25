@@ -70,6 +70,21 @@ URLs with `reference_format="url"`); other links are unchanged, and images keep 
 their alt text. Exported Markdown is not affected. The CLI continues to use reader URLs in its configuration;
 compact references are an MCP tool interface.
 
+When a page exists in several versions, `search_docs` shows the newest one and lists up to
+three others below it, each with its own reference:
+
+```text
+1. **TON: Start on-delay timer** — FBD (S7-1200, S7-1200 G2, S7-1500) (V21.1)
+   ...
+   tia:MyPublication/MyTopic
+   Other versions: V21 tia:OtherPublication/OtherTopic, V20 tia:OldPublication/OldTopic
+```
+
+If you work with an older version, set `SIEMENS_DOCS_VERSION`, for example to `V20`. Search
+then shows that version of a page when there is one, and otherwise still the newest. It is a
+preference, not a filter: pages without that version stay in the results. To see only one
+version, pass `version` in the search, which also overrides the setting.
+
 To search inside a publication or chapter you already found, pass its reference as
 `scope`: `search_docs(query="GetAttribute", scope="tia:MyPublication")` or
 `scope="tia:MyPublication/MyChapter"`. Host and locale then come from the scope, and
@@ -92,6 +107,7 @@ Environment variables:
 |------------------------------|----------|------------------------------------------------------------------|
 | `SIEMENS_DOCS_HOSTS`         | (none)   | Comma-separated extra hosts, appended to the built-in two (`docs.tia.siemens.cloud`, `docs.industrial-operations-x.siemens.cloud`). |
 | `SIEMENS_DOCS_LOCALE`        | `en-US`  | Default locale for search and listings.                          |
+| `SIEMENS_DOCS_VERSION`       | (newest) | Version that `search_docs` shows when a page has several, e.g. `V21`. |
 | `SIEMENS_DOCS_MIN_INTERVAL`  | `0.3`    | Minimum seconds between requests to a host.                      |
 
 The publication catalog and TOCs are cached in memory (not on disk), so the first call per host takes a few seconds.

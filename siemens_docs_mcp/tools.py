@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+from dataclasses import replace
 
 from bs4 import BeautifulSoup
 
@@ -37,6 +38,7 @@ from siemens_docs_mcp.rendering import (
     render_toc,
 )
 from siemens_docs_mcp.toc import TocPage, find_path, iter_pages
+from siemens_docs_mcp.versions import VersionKey, version_key
 
 log = logging.getLogger(__name__)
 
@@ -50,6 +52,8 @@ PUBLICATION_FILTER_KEY = "ft:publicationId"
 # Subtree scope filters publication hits locally: read at most this many pages of this size.
 SCOPE_PAGE_SIZE = 100
 MAX_SCOPE_PAGES = 3
+# Some Industrial Operations X pages exist in 16 versions; the rest are reachable with a version filter.
+MAX_OTHER_VERSIONS = 3
 
 
 def _search_reference(catalog: Catalog, host: str, topic: dict, reference_format: ReferenceFormat) -> str:
@@ -83,19 +87,62 @@ def _body_link(catalog: Catalog, reference_format: ReferenceFormat, host: str) -
     return rewrite
 
 
-def _normalize_hit(topic: dict, reference: str) -> SearchHit:
+def _version_label(topic: dict) -> tuple[str, str]:
+    """The metadata key and label of a hit's version, ("", "") when it has none."""
     meta = {m.get("key"): m.get("values") or [] for m in topic.get("metadata", [])}
-    version = ""
     for key in (TIA_VERSION_KEY, SW_VERSION_KEY):
         if meta.get(key):
-            version = meta[key][0]
-            break
+            return key, meta[key][0]
+    return "", ""
+
+
+def _version_id(label: str) -> VersionKey | str:
+    """Equal for labels of the same version; a label version_key cannot read only equals itself."""
+    return version_key(label) or label.strip().lower()
+
+
+def _same_manual(a: dict, b: dict) -> bool:
+    """Whether two hits of one cluster are versions of the same manual, so their version numbers compare.
+
+    A cluster holds the same page, but Industrial Operations X reuses pages across products that number their
+    versions independently, so there the titles must match. TIA versions are shared by all TIA manuals, whose
+    titles do change between versions ("FBD (S7-1200, S7-1500)" gained "S7-1200 G2").
+    """
+    return a.get("mapTitle") == b.get("mapTitle") or _version_label(a)[0] == _version_label(b)[0] == TIA_VERSION_KEY
+
+
+def _pick_version(topics: list[dict], preferred: str | None) -> tuple[dict, list[dict]]:
+    """The topic to show for one cluster, and one topic for each other version, newest first.
+
+    Shown is the ``preferred`` version if the page has it, else the newest. The first topic is the search
+    engine's choice of manual; topics from other manuals in the cluster are left out.
+    """
+    def label(topic: dict) -> str:
+        return _version_label(topic)[1]
+
+    def rank(topic: dict) -> tuple:
+        key = version_key(label(topic))
+        return (0,) if key is None else (1, key)
+
+    # Unreadable labels rank below every readable one. The sort is stable, so ties keep the upstream order.
+    ranked = sorted((t for t in topics if _same_manual(topics[0], t)), key=rank, reverse=True)
+    shown = ranked[0]
+    if preferred:
+        shown = next((t for t in ranked if _version_id(label(t)) == _version_id(preferred)), shown)
+    others: dict[VersionKey | str, dict] = {}
+    for topic in ranked:
+        if label(topic) and _version_id(label(topic)) != _version_id(label(shown)):
+            others.setdefault(_version_id(label(topic)), topic)
+    return shown, list(others.values())
+
+
+def _normalize_hit(topic: dict, reference: str) -> SearchHit:
     # Highlight spans carry their own spacing; a get_text separator would split "on-delay" into "on - delay".
     excerpt = " ".join(BeautifulSoup(topic.get("htmlExcerpt") or "", "html.parser").get_text().split())
     return SearchHit(
         title=topic.get("title", ""),
         map_title=topic.get("mapTitle", ""),
-        version=version,
+        version=_version_label(topic)[1],
         breadcrumb=tuple(topic.get("breadcrumb") or []),
         excerpt=excerpt,
         reference=reference,
@@ -236,8 +283,13 @@ def search_docs(
     *,
     reference_format: ReferenceFormat = "compact",
     scope: str | None = None,
+    default_version: str | None = None,
 ) -> str:
-    """Full-text search on one host, or within a publication/topic ``scope``; returns a Markdown list of hits."""
+    """Full-text search on one host, or within a publication/topic ``scope``; returns a Markdown list of hits.
+
+    ``version`` filters. ``default_version`` only chooses which version of a page to show, so pages without
+    that version stay in the results.
+    """
     validate_reference_format(reference_format)
     if not 1 <= limit <= MAX_LIMIT:
         raise ValueError(f"limit must be 1-{MAX_LIMIT}, got {limit}")
@@ -254,15 +306,23 @@ def search_docs(
         key, value = catalog.canonical_version(host, version)
         filters.append({"key": key, "values": [value]})
     data = client.search(query, locale, filters or None, page=1, per_page=limit)
-    topics = []
+    hits = []
     for cluster in data.get("results", []):
-        topic = next((e["topic"] for e in cluster.get("entries", []) if e.get("type") == "TOPIC" and e.get("topic")), None)
-        if topic:
-            topics.append(topic)
-    if not topics:
+        topics = [e["topic"] for e in cluster.get("entries", []) if e.get("type") == "TOPIC" and e.get("topic")]
+        if not topics:
+            continue
+        shown, others = _pick_version(topics, version or default_version)
+        hits.append(replace(
+            _normalize_hit(shown, _search_reference(catalog, host, shown, reference_format)),
+            other_versions=tuple(
+                (_version_label(t)[1], _search_reference(catalog, host, t, reference_format))
+                for t in others[:MAX_OTHER_VERSIONS]
+            ),
+            more_versions=max(0, len(others) - MAX_OTHER_VERSIONS),
+        ))
+    if not hits:
         return render_search(query, host, 0, [])
-    total = data.get("paging", {}).get("totalResultsCount", len(topics))
-    hits = [_normalize_hit(topic, _search_reference(catalog, host, topic, reference_format)) for topic in topics]
+    total = data.get("paging", {}).get("totalResultsCount", len(hits))
     return render_search(query, host, total, hits)
 
 

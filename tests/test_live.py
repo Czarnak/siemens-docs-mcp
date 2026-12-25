@@ -40,7 +40,8 @@ def _addresses(output):
         candidates = [line.removeprefix("> Source: ") for line in output.split("\n\n", 1)[0].splitlines()
                       if line.startswith("> Source: ")]
     elif output.startswith(("Found ", "Showing ")):
-        candidates = [line.strip() for line in lines[4::4]]
+        # A hit is four lines, plus an "Other versions" line when the page has more than one.
+        candidates = [lines[i + 3].strip() for i, line in enumerate(lines[:-3]) if re.match(r"\d+\. \*\*", line)]
     else:
         candidates = [line.rsplit(" ", 1)[-1] for line in lines if line.lstrip().startswith("- ")]
     return [value for value in candidates if re.fullmatch(r"https://\S+|[\w.-]+:[\w~.-]+(?:/[\w~.-]+)?", value)]
@@ -49,6 +50,7 @@ def _addresses(output):
 def test_addresses_accept_both_formats_and_ignore_body_links():
     assert _addresses(
         "Found 2 results:\n1. **Hit**\n   Breadcrumb\n   Example tia:NotAnAddress\n   tia:Map/Topic\n"
+        "   Other versions: V20 tia:Old/Topic\n"
         "2. **Hit**\n   Breadcrumb\n   Excerpt\n   https://example.com/r/m/t"
     ) == [
         "tia:Map/Topic", "https://example.com/r/m/t",

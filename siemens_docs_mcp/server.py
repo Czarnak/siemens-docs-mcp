@@ -47,6 +47,7 @@ class Settings:
     hosts: tuple[str, ...]
     locale: str
     min_interval: float
+    version: str | None = None  # shown first in search results; None means the newest
 
 
 def load_settings(env: Mapping[str, str]) -> Settings:
@@ -59,7 +60,8 @@ def load_settings(env: Mapping[str, str]) -> Settings:
         raise ValueError(f"SIEMENS_DOCS_MIN_INTERVAL must be a number, got {raw!r}") from None
     if not (math.isfinite(interval) and interval >= 0):
         raise ValueError(f"SIEMENS_DOCS_MIN_INTERVAL must be >= 0, got {raw!r}")
-    return Settings(hosts, env.get("SIEMENS_DOCS_LOCALE", DEFAULT_LOCALE), interval)
+    version = env.get("SIEMENS_DOCS_VERSION", "").strip() or None
+    return Settings(hosts, env.get("SIEMENS_DOCS_LOCALE", DEFAULT_LOCALE), interval, version)
 
 
 @contextmanager
@@ -104,7 +106,7 @@ def build_server(catalog: Catalog, settings: Settings) -> MCPServer:
                 )
             return tools.search_docs(
                 catalog, query, host or settings.hosts[0], locale or settings.locale, product, version, limit,
-                reference_format=reference_format,
+                reference_format=reference_format, default_version=settings.version,
             )
 
     @server.tool(description=(

@@ -17,6 +17,8 @@ class SearchHit:
     breadcrumb: tuple[str, ...]
     excerpt: str
     reference: str
+    other_versions: tuple[tuple[str, str], ...] = ()  # (version label, reference), newest first
+    more_versions: int = 0  # further versions that are not listed
 
 
 def render_search(query: str, host: str, total: int, hits: Sequence[SearchHit]) -> str:
@@ -31,6 +33,10 @@ def render_search(query: str, host: str, total: int, hits: Sequence[SearchHit]) 
             f"   {hit.excerpt}\n"
             f"   {hit.reference}"
         )
+        if hit.other_versions:
+            listed = ", ".join(f"{version} {reference}" for version, reference in hit.other_versions)
+            more = f" (+{hit.more_versions} more)" if hit.more_versions else ""
+            lines.append(f"   Other versions: {listed}{more}")
     return "\n".join(lines)
 
 
