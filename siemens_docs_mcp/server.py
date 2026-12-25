@@ -83,6 +83,7 @@ chapter. Leave out `product` and `version` then.
 Reading:
 - For long pages, call `read_page` with `mode`='outline' first, then pass a heading or its number as `section`.
 - `mode`='code' returns only the code blocks.
+- To read several pages, pass a list of references as `url` in one call. `section` and `mode` apply to every page.
 
 References: results give compact references, <prefix>:<mapId> for a publication and \
 <prefix>:<mapId>/<contentId> for a topic. Every `url` and `scope` accepts them, as well as reader URLs. \
@@ -137,14 +138,15 @@ def build_server(catalog: Catalog, settings: Settings) -> MCPServer:
             )
 
     @server.tool(description=(
-        "Read one documentation page as Markdown with a header (publication, version, breadcrumb, reference). "
+        f"Read a documentation page, or up to {tools.MAX_PAGES} at once with a list in `url`, as Markdown with a "
+        "header (publication, version, breadcrumb, reference). Several pages share `max_chars`. "
         "mode='outline' lists numbered headings with sizes. `section` takes an outline number or heading text "
         "('Program code' also matches 'Program code: …') and returns only matching sections. mode='code' returns "
         "only code blocks under their headings and combines with `section`. Long results end with the exact "
         f"arguments to continue. {_REF_DOC}"
     ))
     def read_page(
-        url: str,
+        url: str | list[str],
         offset: int = 0,
         max_chars: int = 20000,
         reference_format: ReferenceFormat = "compact",

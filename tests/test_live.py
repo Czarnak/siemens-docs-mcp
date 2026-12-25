@@ -268,3 +268,22 @@ def test_reading_measurements():
                 offset = int(match.group(1)) if match else None
                 chunks += 1
             print("PAGED " + json.dumps({"label": page["label"], "links_checked": len(links), "chunks_at_1000": chunks}))
+
+
+@pytest.mark.live
+def test_batch_reading():
+    """Pages from both hosts in one call; every cut page continues where it stopped."""
+    urls = [page["url"] for page in json.loads(READING_MANIFEST.read_text(encoding="utf-8"))["pages"]]
+    urls = urls[:tools.MAX_PAGES]
+    clients = {host: FluidtopicsClient(host, DEFAULT_MIN_INTERVAL) for host in DEFAULT_HOSTS}
+    cat = Catalog(list(DEFAULT_HOSTS), lambda h: clients[h])
+    with contextlib.ExitStack() as stack:
+        for client in clients.values():
+            stack.enter_context(client)
+        out = tools.read_page(cat, urls, max_chars=1000 * len(urls))
+        assert out.count("> Source: ") == len(urls) and "[not read" not in out
+        cuts = re.findall(r'\[truncated — call again with url="([^"]+)", offset=(\d+)\]', out)
+        assert cuts
+        for url, offset in cuts:
+            assert f"> Source: {url}\n" in tools.read_page(cat, url, offset=int(offset))
+        print("BATCH " + json.dumps({"pages": len(urls), "cut": len(cuts), "chars": len(out)}))
