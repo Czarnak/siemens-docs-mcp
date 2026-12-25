@@ -8,13 +8,52 @@ Built to solve the problem of documentation portals that only offer low-quality 
 
 ## Installation
 
-### PyPI
+### Recommended: uv
+
+[uv](https://docs.astral.sh/uv/) installs the server in a place of its own and brings a suitable Python along if you
+have none. On Windows, open PowerShell:
+
+1. Install uv, then close PowerShell and open it again:
+
+   ```powershell
+   winget install --id=astral-sh.uv -e
+   ```
+
+   For macOS, Linux and other ways, see [Installing uv](https://docs.astral.sh/uv/getting-started/installation/).
+
+2. Install the server:
+
+   ```powershell
+   uv tool install siemens-docs-mcp
+   uv tool update-shell
+   ```
+
+   The second line makes sure that your terminal finds the installed programs. Close PowerShell and open it again.
+
+3. Add the server to your AI agents:
+
+   ```powershell
+   siemens-docs-setup
+   ```
+
+   It looks for Claude Code, Claude Desktop, Codex, GitHub Copilot and Antigravity, lets you tick the ones you want, and
+   shows what it will change before it changes anything. See [Setting up agents](#setting-up-agents).
+
+**Updating:** close all agents first, because Windows cannot replace a program that is running. Then run
+`uv tool upgrade siemens-docs-mcp`. The path stays the same, so there is no need to run the setup again.
+
+**Why not `uvx`?** `uvx siemens-docs-mcp` is good for trying the server without installing it. It keeps its copies in
+uv's cache, which grows with new versions until you clean it with `uv cache prune`.
+
+### pip
 
 ```bash
 pip install siemens-docs-mcp
+siemens-docs-setup
 ```
 
-This installs two commands: `siemens-docs-mcp` (the MCP server) and `siemens-docs-export` (the Markdown exporter). Requires Python 3.11+.
+Requires Python 3.11+. Either way you get three commands: `siemens-docs-mcp` (the MCP server), `siemens-docs-setup`
+(adds the server to your agents) and `siemens-docs-export` (the Markdown exporter).
 
 ### From source
 
@@ -32,18 +71,50 @@ pip install -e . --group dev
 
 ## MCP server
 
-The server speaks MCP over stdio. Register it with Claude Code:
+The server speaks MCP over stdio.
 
-```bash
-# from PyPI, no manual install (needs uv)
-claude mcp add siemens-docs -- uvx siemens-docs-mcp
+### Setting up agents
 
-# or an installed copy
-claude mcp add siemens-docs -- siemens-docs-mcp
-# from a source checkout: <repo>/.venv/Scripts/siemens-docs-mcp  (Linux/macOS: <repo>/.venv/bin/siemens-docs-mcp)
+`siemens-docs-setup` writes the full path of the installed server into the config of each agent you tick, so the agent
+finds it even when your terminal does not:
+
+| Agent | What is changed |
+|-------|-----------------|
+| Claude Code | Your user settings, through `claude mcp add` |
+| Claude Desktop | `claude_desktop_config.json` |
+| Codex | `~/.codex/config.toml` |
+| GitHub Copilot (VS Code, Copilot CLI) | `~/.copilot/mcp-config.json` |
+| Antigravity | `~/.gemini/config/mcp_config.json` |
+
+Only the `siemens-docs` entry is added or updated. Settings you made in it, such as `SIEMENS_DOCS_VERSION`, stay, and so
+do your other servers. Before a config file is changed, a copy is saved next to it, ending in `.siemens-docs-backup`. A
+file with errors in it is left alone. Restart the agent afterwards; Claude Desktop has to be quit completely.
+
+At the end, the command prints the config for agents that it does not know. Most of them take this form:
+
+```json
+{
+  "mcpServers": {
+    "siemens-docs": {
+      "command": "C:\\Users\\you\\.local\\bin\\siemens-docs-mcp.exe",
+      "args": []
+    }
+  }
+}
 ```
 
-Pass settings with `-e`, e.g. `claude mcp add siemens-docs -e SIEMENS_DOCS_LOCALE=de-DE -- uvx siemens-docs-mcp`.
+| Option | Effect |
+|--------|--------|
+| `--print` | Only print the config. |
+| `--agent NAME` | Set up this agent instead of asking which. Can be repeated: `claude-code`, `claude-desktop`, `codex`, `copilot`, `antigravity`. |
+| `--yes` | Ask nothing. Without `--agent`, every agent that was found is set up. |
+
+To change a setting, add it as `"env": {"SIEMENS_DOCS_LOCALE": "de-DE"}` next to `command`. In Claude Code you can also add
+the server yourself: `claude mcp add siemens-docs --scope user -e SIEMENS_DOCS_LOCALE=de-DE -- <path>`, with the path that
+`siemens-docs-setup --print` shows. From a source checkout, the path is `<repo>/.venv/Scripts/siemens-docs-mcp.exe`
+(Linux and macOS: `<repo>/.venv/bin/siemens-docs-mcp`).
+
+### Tools and settings
 
 Tools:
 

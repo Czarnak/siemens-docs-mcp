@@ -25,6 +25,8 @@ dependencies = [
     "PyYAML>=6.0.3",
     "lxml>=6.1.3",
     "mcp>=2.3.0,<3",
+    "questionary>=2.1.1",
+    "tomlkit>=0.15.3",
 ]
 
 [project.urls]
@@ -34,6 +36,7 @@ Issues = "https://github.com/Czarnak/siemens-docs-mcp/issues"
 [project.scripts]
 siemens-docs-mcp = "siemens_docs_mcp.server:main"
 siemens-docs-export = "siemens_docs_mcp.cli:main"
+siemens-docs-setup = "siemens_docs_mcp.setup_cli:main"
 
 [dependency-groups]
 dev = [
