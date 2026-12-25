@@ -40,3 +40,37 @@ jobs:
 
       - name: Smoke test CLI help
         run: siemens-docs-export --help
+
+  windows:
+    name: Tests & setup on Windows
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e . --group dev
+          pip install uv
+
+      - name: Run tests
+        run: python -m pytest -q
+
+      - name: Set up an agent with an installed copy
+        run: |
+          uv tool install .
+          $bin = uv tool dir --bin
+          & "$bin\siemens-docs-setup.exe" --agent codex --agent claude-desktop --yes
+          if ($LASTEXITCODE) { exit 1 }
+          Get-Content "$HOME\.codex\config.toml", "$env:APPDATA\Claude\claude_desktop_config.json"
+          $config = Get-Content "$env:APPDATA\Claude\claude_desktop_config.json" -Raw | ConvertFrom-Json
+          $program = $config.mcpServers.'siemens-docs'.command
+          if ($program -ne "$bin\siemens-docs-mcp.exe") { throw "Unexpected program path: $program" }
