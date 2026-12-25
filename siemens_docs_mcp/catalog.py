@@ -7,12 +7,12 @@ import re
 import threading
 import time
 from collections import Counter
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from typing import Literal
-from urllib.parse import SplitResult, unquote, urlsplit
+from urllib.parse import SplitResult, parse_qsl, unquote, urlsplit
 
-from siemens_docs_mcp.client import FluidtopicsClient
+from siemens_docs_mcp.client import FluidtopicsClient, FluidtopicsError
 from siemens_docs_mcp.toc import TocPage, iter_pages, parse_toc
 
 log = logging.getLogger(__name__)
@@ -26,6 +26,12 @@ _VERSION_KEYS = (TIA_VERSION_KEY, SW_VERSION_KEY)
 _CONTENT_ID = re.compile(r"[\w~.-]+")
 # Image and download links in page bodies; their URLs are useless to an agent.
 _ATTACHMENT_PATH = re.compile(r"/viewer/attachment/|/api/khub/maps/[^/]+/resources/")
+# Links between manuals look like /access?ft:baseId=<id>: they name a topic by metadata.
+_ACCESS_KEYS = ("ft:baseId", "ft:clusterId")
+_ACCESS_BATCH = 100  # ids per lookup request
+# How long a failed lookup is remembered. Long enough for an agent to read a page in parts with the same text
+# in each part (a link that changes length shifts every later offset), short enough to recover soon.
+_ACCESS_RETRY_SECONDS = 600
 _COMPACT_REF = re.compile(r"([\w.-]+):([\w~.-]+)(?:/([\w~.-]+))?")
 
 
@@ -94,6 +100,28 @@ def _split_body_url(url: str) -> SplitResult | None:
     return parts
 
 
+@dataclass(frozen=True)
+class _AccessLink:
+    """What an /access link names: a topic or publication by metadata ``key``, in one locale."""
+    key: str
+    value: str
+    locale: str
+
+
+def _topics_by_id(host: str, data: dict, key: str) -> dict[str, list[Resolved]]:
+    """Every topic in a search response, grouped by its values of metadata ``key``."""
+    found: dict[str, list[Resolved]] = {}
+    for cluster in data.get("results") or []:
+        for entry in cluster.get("entries") or []:
+            topic = entry.get("topic") or {}
+            map_id, content_id = topic.get("mapId"), topic.get("contentId")
+            if not map_id or not _CONTENT_ID.fullmatch(content_id or "") or content_id in (".", ".."):
+                continue
+            for value in _meta(topic).get(key, []):
+                found.setdefault(value, []).append(Resolved(host, map_id, content_id))
+    return found
+
+
 class Catalog:
     def __init__(
         self,
@@ -117,6 +145,8 @@ class Catalog:
         self._tocs: dict[tuple[str, str], tuple[float, TocPage]] = {}
         # Lower-cased pretty URLs carried by more than one map per host (ambiguous as reader URLs).
         self._shared: dict[str, set[str]] = {}
+        # Topics in every version behind an /access link, per host and link, with their expiry time.
+        self._access: dict[tuple[str, _AccessLink], tuple[float, list[Resolved]]] = {}
 
     def _check_host(self, host: str) -> str:
         host = host.lower()
@@ -304,6 +334,78 @@ class Catalog:
         if any(not _CONTENT_ID.fullmatch(i) or i in (".", "..") for i in ids) or ids[0] not in maps:
             return None
         return self.compact_ref(Resolved(host, ids[0], ids[1] if len(ids) == 2 else None))
+
+    def access_targets(self, host: str, map_id: str, hrefs: Iterable[str]) -> dict[str, Resolved]:
+        """What a page's ``/access?ft:baseId=…`` and ``?ft:clusterId=…`` links point to, by href.
+
+        Such a link rarely names a version, so ``map_id`` (the publication being read) decides: only a target
+        of the same version counts. Links without one are left out, as are links whose lookup fails; the
+        caller keeps their original href.
+        """
+        host = self._check_host(host)
+        links = {href: link for href in hrefs if (link := self._access_link(host, map_id, href))}
+        with self._lock:
+            # A cluster id can name a whole publication, which the catalog answers without a request.
+            candidates = {link: self._publications(host, link) for link in links.values()}
+            topic_links = [link for link, found in candidates.items() if not found]
+            self._load_access(host, topic_links)
+            for link in topic_links:
+                candidates[link] = self._access[(host, link)][1]
+            targets = {href: self._same_version(host, map_id, candidates[link]) for href, link in links.items()}
+        return {href: target for href, target in targets.items() if target}
+
+    def _access_link(self, host: str, map_id: str, href: str) -> _AccessLink | None:
+        """The parsed /access link, or None for any other link and for one that names another version."""
+        parts = _split_body_url(href)
+        if parts is None or parts.fragment or (parts.hostname or "").lower() != host or parts.path != "/access":
+            return None
+        params = dict(parse_qsl(parts.query))
+        locale = params.pop("ft:locale", self.maps(host)[map_id].locale)
+        version = params.pop(SW_VERSION_KEY, None)
+        if version is not None and version not in self._map_versions[host][map_id].values():
+            return None
+        # Any further parameter narrows the target in a way this lookup does not model.
+        if len(params) != 1 or not params.keys() <= set(_ACCESS_KEYS):
+            return None
+        key, value = params.popitem()
+        return _AccessLink(key, value, locale)
+
+    def _publications(self, host: str, link: _AccessLink) -> list[Resolved]:
+        if link.key != "ft:clusterId":
+            return []
+        return [
+            Resolved(host, m.id, None)
+            for m in self.maps(host).values() if m.cluster_id == link.value and m.locale == link.locale
+        ]
+
+    def _load_access(self, host: str, links: Iterable[_AccessLink]) -> None:
+        """Make sure every link is cached; links that differ only in their id share one request."""
+        now = self._clock()
+        missing: dict[tuple[str, str], list[str]] = {}
+        for link in links:
+            cached = self._access.get((host, link))
+            if cached is None or cached[0] < now:
+                missing.setdefault((link.key, link.locale), []).append(link.value)
+        for (key, locale), values in missing.items():
+            for start in range(0, len(values), _ACCESS_BATCH):
+                batch = values[start:start + _ACCESS_BATCH]
+                try:
+                    data = self.client(host).search(
+                        "", locale, [{"key": key, "values": batch}], per_page=_ACCESS_BATCH
+                    )
+                    found, ttl = _topics_by_id(host, data, key), self._ttl
+                except (FluidtopicsError, ValueError) as exc:  # ValueError: the response is not JSON
+                    log.warning("Link lookup failed on %s: %s", host, exc)
+                    found, ttl = {}, _ACCESS_RETRY_SECONDS
+                for value in batch:
+                    self._access[(host, _AccessLink(key, value, locale))] = (now + ttl, found.get(value, []))
+
+    def _same_version(self, host: str, map_id: str, candidates: list[Resolved]) -> Resolved | None:
+        """The candidate whose publication shares a version value with ``map_id``; the newest one on a tie."""
+        maps, versions = self.maps(host), self._map_versions[host]
+        wanted = versions[map_id].items()
+        same = [c for c in candidates if c.map_id in maps and wanted & versions[c.map_id].items()]
+        return max(same, key=lambda c: (maps[c.map_id].last_publication, c.map_id, c.content_id or ""), default=None)
 
     def is_attachment_link(self, url: str) -> bool:
         """True for image/attachment URLs on an allowed host."""

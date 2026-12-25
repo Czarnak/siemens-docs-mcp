@@ -66,7 +66,11 @@ browser) in the unchanged `url` argument: `read_page(url="tia:MyPublication/MyTo
 or `get_toc(url="tia:MyPublication")`. Set `reference_format="url"` on any tool to
 emit full reader URLs. In `read_page` bodies, links to other topics on the same host
 (`https://<host>/r/<mapId>/<contentId>`) become compact references too (or stay full
-URLs with `reference_format="url"`); other links are unchanged, and images keep only
+URLs with `reference_format="url"`). Links between manuals
+(`https://<host>/access?ft:baseId=…` or `ft:clusterId=…`) usually name no version, so `read_page`
+looks them up and points them to the same version as the page being read. This takes one
+extra request on most pages that have them, and results are cached; a link with no page in
+that version keeps its original URL. Other links are unchanged, and images keep only
 their alt text. Exported Markdown is not affected. The CLI continues to use reader URLs in its configuration;
 compact references are an MCP tool interface.
 
