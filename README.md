@@ -70,6 +70,15 @@ URLs with `reference_format="url"`); other links are unchanged, and images keep 
 their alt text. Exported Markdown is not affected. The CLI continues to use reader URLs in its configuration;
 compact references are an MCP tool interface.
 
+The server also sends the assistant short instructions on searching and reading well, so you
+do not have to explain this in your prompts. The same rules help when you write a query yourself:
+
+- Use a few keywords, not a full question. Any unquoted word can match, so extra words add noise.
+- Put exact names, error codes and phrases in double quotes. `TCON "80C8"` finds only pages
+  that contain `80C8`; without the quotes, pages that only mention `TCON` match too.
+- Each result shows the newest version of a page. Set `version` to get only one version, or
+  search inside one publication with `scope`.
+
 When a page exists in several versions, `search_docs` shows the newest one and lists up to
 three others below it, each with its own reference:
 

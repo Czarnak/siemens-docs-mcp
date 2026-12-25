@@ -145,3 +145,13 @@ async def test_server_applies_the_configured_version(catalog, fake_tia):
     async with Client(build_server(catalog, Settings(DEFAULT_HOSTS, "en-US", 0.0, "V21"))) as client:
         result = await client.call_tool("search_docs", {"query": "q"})
     assert "Manual (V21)" in result.content[0].text
+
+
+@pytest.mark.parametrize("version,expected", [
+    (None, "Each result shows the newest version"),
+    ("V20", "Each result shows version V20 if the page has it, otherwise the newest"),
+])
+@pytest.mark.anyio
+async def test_instructions_say_which_version_is_shown(catalog, version, expected):
+    async with Client(build_server(catalog, Settings(DEFAULT_HOSTS, "en-US", 0.0, version))) as client:
+        assert expected in client.instructions
