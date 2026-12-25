@@ -52,7 +52,7 @@ Tools:
 | `search_docs`       | Full-text search (filter by `product`, `version`, `locale`, `host`, or limit to one publication or topic subtree with `scope`). |
 | `read_page`         | Read one page as Markdown: outline, sections by heading or number, code only; page through with `offset`. |
 | `get_toc`           | Table of contents of a publication or of the subtree under a topic reference. |
-| `list_publications` | List publications; discover valid `product` / `version` values.           |
+| `list_publications` | List publications, 50 per call (`offset` continues); discover valid `product` / `version` values. |
 
 All four tools emit compact references by default. Publication references use
 `<prefix>:<mapId>`; topic references use `<prefix>:<mapId>/<contentId>`, for example
@@ -88,6 +88,10 @@ To search inside a publication or chapter you already found, pass its reference 
 `product`/`version` must be omitted. Publication scope is filtered by the server, so
 its count is exact. Topic scope keeps only hits inside the topic's subtree; it reads at
 most 300 publication results, and says so when its count may be incomplete.
+
+`product` and `version` find every spelling Siemens uses for the same thing: `V21.1` also finds
+manuals labelled `21.1`, and `TIA Portal` also finds `TIAPortal`. Different versions stay apart, so
+`V21` includes neither `V21.1` nor `V21 Update 1`.
 
 To read only part of a long page, ask for its outline first:
 `read_page(url="tia:MyPublication/MyTopic", mode="outline")` lists numbered headings

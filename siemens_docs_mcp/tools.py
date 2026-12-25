@@ -212,7 +212,7 @@ def _scoped_search(
         )
     if not info.locale and not locale:
         raise ValueError("The scoped publication has no locale metadata; pass locale.")
-    locale = info.locale or catalog.canonical(target.host, "locale", locale or "")
+    locale = info.locale or catalog.canonical_locale(target.host, locale or "")
     node = None
     if target.content_id is not None:
         path = _topic_path(catalog, target)
@@ -253,13 +253,13 @@ def search_docs(
     if not host or not locale:
         raise ValueError("host and locale are required when no scope is given.")
     client = catalog.client(host)
-    locale = catalog.canonical(host, "locale", locale)
+    locale = catalog.canonical_locale(host, locale)
     filters: list[dict] = []
     if product:
-        filters.append({"key": "Product", "values": [catalog.canonical(host, "product", product)]})
+        filters.append({"key": "Product", "values": catalog.product_labels(host, product)})
     if version:
-        key, value = catalog.canonical_version(host, version)
-        filters.append({"key": key, "values": [value]})
+        key, labels = catalog.version_labels(host, version)
+        filters.append({"key": key, "values": labels})
     data = client.search(query, locale, filters or None, page=1, per_page=limit)
     topics = []
     for cluster in data.get("results", []):
@@ -280,21 +280,24 @@ def list_publications(
     product: str | None = None,
     version: str | None = None,
     title_contains: str | None = None,
+    offset: int = 0,
     *,
     reference_format: ReferenceFormat = "compact",
 ) -> str:
-    """List publications on one host matching the filters (capped at 50 rows)."""
+    """List publications on one host matching the filters: at most 50 rows, starting at row ``offset``."""
     validate_reference_format(reference_format)
-    locale = catalog.canonical(host, "locale", locale)
+    if offset < 0:
+        raise ValueError(f"offset must be >= 0, got {offset}")
+    locale = catalog.canonical_locale(host, locale)
     # LLM clients send "" for unset optional params; treat it as "no filter" like search_docs does.
     maps = catalog.filter(
         host, product=product or None, version=version or None, locale=locale, title_contains=title_contains or None
     )
     rows = [
         (m, catalog.compact_ref(Resolved(host, m.id, None)) if reference_format == "compact" else catalog.map_url(host, m.id))
-        for m in maps[:MAX_PUBLICATIONS]
+        for m in maps[offset:offset + MAX_PUBLICATIONS]
     ]
-    return render_publications(host, rows, len(maps), MAX_PUBLICATIONS)
+    return render_publications(host, rows, len(maps), offset)
 
 
 def _reading_args(

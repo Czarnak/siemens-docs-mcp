@@ -45,7 +45,7 @@ def test_search_hit_is_frozen():
 
 def test_render_empty_results():
     assert render_search("q", "example.test", 0, []) == 'No results for "q" on example.test.'
-    assert render_publications("example.test", [], 0, 50) == (
+    assert render_publications("example.test", [], 0) == (
         "No publications match these filters on example.test."
     )
     assert render_toc([], False, 500) == ""
@@ -54,9 +54,9 @@ def test_render_empty_results():
 def test_render_publications_cap_and_missing_version():
     rows = [(publication(version=""), "https://example.test/r/m")]
     line = "- **Manual** — STEP 7  [en-US] https://example.test/r/m"
-    assert render_publications("example.test", rows, 1, 1) == line
-    assert render_publications("example.test", rows, 2, 1) == (
-        line + "\nShowing 1 of 2 — narrow your filters."
+    assert render_publications("example.test", rows, 1) == line
+    assert render_publications("example.test", rows, 2) == (
+        line + "\nShowing 1-1 of 2 — call again with offset=1, or narrow your filters."
     )
 
 
