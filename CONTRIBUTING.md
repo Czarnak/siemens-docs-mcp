@@ -7,7 +7,7 @@ server (`siemens-docs-mcp`) and a Markdown exporter (`siemens-docs-export`), and
 
 ## Development setup
 
-Python 3.11 or newer is required. Clone the repository, create a virtual environment, and install
+Python 3.11.5 or newer is required. Clone the repository, create a virtual environment, and install
 the package with the dev dependency group (pytest, pytest-cov, ruff, pip-audit; this needs
 pip 25.1 or newer):
 
