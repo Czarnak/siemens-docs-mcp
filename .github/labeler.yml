@@ -36,8 +36,10 @@
       - any-glob-to-any-file:
           - "siemens_docs_mcp/client.py"
           - "siemens_docs_mcp/catalog.py"
+          - "siemens_docs_mcp/store.py"
           - "siemens_docs_mcp/toc.py"
           - "tests/test_client.py"
+          - "tests/test_store.py"
           - "tests/test_catalog.py"
 
 # Only documentation-only PRs: every changed file must be under docs/ or a Markdown file.
