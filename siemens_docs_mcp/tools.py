@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Mapping
 
 from bs4 import BeautifulSoup
 
@@ -67,8 +68,12 @@ def _search_reference(catalog: Catalog, host: str, topic: dict, reference_format
     return catalog.fallback_reader_url(topic.get("readerUrl")) or "(reference unavailable)"
 
 
-def _body_link(catalog: Catalog, reference_format: ReferenceFormat, host: str) -> LinkRewrite:
+def _body_link(
+    catalog: Catalog, reference_format: ReferenceFormat, host: str, access: Mapping[str, Resolved],
+) -> LinkRewrite:
     """Page-body link policy: drop attachment URLs; topic links on the page's own host follow reference_format.
+
+    ``access`` holds the looked-up targets of links between manuals, whose own URLs read_page cannot open.
 
     Links to other hosts stay unchanged: whether their publication list is loaded depends on earlier calls,
     and the same page must always render the same text, or offsets from a previous call would drift.
@@ -76,6 +81,8 @@ def _body_link(catalog: Catalog, reference_format: ReferenceFormat, host: str) -
     def rewrite(href: str) -> str | None:
         if catalog.is_attachment_link(href):
             return None
+        if target := access.get(href):
+            return catalog.compact_ref(target) if reference_format == "compact" else catalog.id_url(target)
         if reference_format == "compact":
             return catalog.compact_link(href, host=host) or href
         return href
@@ -344,7 +351,10 @@ def read_page(
         source = catalog.compact_ref(target) if reference_format == "compact" else catalog.id_url(target)
         titles = [info.title]
     soup = fetch_soup(catalog.client(res.host), res.map_id, content_id)
-    body = html_to_blocks(soup, link=_body_link(catalog, reference_format, res.host), images=False) if soup else []
+    body = []
+    if soup:
+        access = catalog.access_targets(res.host, res.map_id, [a["href"] for a in soup.find_all("a", href=True)])
+        body = html_to_blocks(soup, link=_body_link(catalog, reference_format, res.host, access), images=False)
     full = [Block("heading", f"# {title}", 1), *(body or [Block("paragraph", "*No content available.*")])]
     if mode == "outline":
         return render_page(info, titles, source, render_outline(len(view_text(full)), outline_rows(body)))
