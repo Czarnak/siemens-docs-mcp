@@ -116,6 +116,8 @@ Use the existing per-host throttling; batching must not bypass it.
 Exit: multi-host and partial-failure batches retain addressable results and stay
 within the defined budget without cutting through semantic blocks.
 
+Design: [Batch reading](../specs/2026-12-25-batch-reading-design.md).
+
 ## 5. Lower operating overhead
 
 Outcome: less repeated tool guidance and lower cold-start cost, with a simpler

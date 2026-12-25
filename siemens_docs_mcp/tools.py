@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Mapping
-from dataclasses import replace
+from dataclasses import dataclass, replace
 
 from bs4 import BeautifulSoup
 
@@ -12,6 +12,7 @@ from siemens_docs_mcp.catalog import (
     TIA_VERSION_KEY,
     Catalog,
     CatalogError,
+    MapInfo,
     ReferenceFormat,
     Resolved,
     validate_reference_format,
@@ -23,6 +24,7 @@ from siemens_docs_mcp.reading import (
     READ_MODES,
     ReadMode,
     chunk_view,
+    chunk_views,
     code_view,
     outline_rows,
     select_sections,
@@ -30,6 +32,7 @@ from siemens_docs_mcp.reading import (
 )
 from siemens_docs_mcp.rendering import (
     SearchHit,
+    render_batch,
     render_continuation,
     render_outline,
     render_page,
@@ -37,6 +40,7 @@ from siemens_docs_mcp.rendering import (
     render_scoped_search,
     render_search,
     render_toc,
+    render_unread_page,
 )
 from siemens_docs_mcp.toc import TocPage, find_path, iter_pages
 from siemens_docs_mcp.versions import VersionKey, version_key
@@ -46,6 +50,7 @@ log = logging.getLogger(__name__)
 MAX_LIMIT = 50
 MAX_PUBLICATIONS = 50
 MIN_CHARS, MAX_CHARS = 1000, 100_000
+MAX_PAGES = 10  # read_page: at the default max_chars, every page still gets 2000 characters
 MAX_DEPTH = 6
 MAX_TOC_LINES = 500
 # Scoped search: the upstream metadata key holding a hit's map id (verified live on both hosts, 2026-11-05).
@@ -381,17 +386,20 @@ def _reading_args(
     return section, mode
 
 
-def read_page(
-    catalog: Catalog, url: str, offset: int = 0, max_chars: int = 20000,
-    *, reference_format: ReferenceFormat = "compact", section: int | str | None = None, mode: ReadMode = "full",
-) -> str:
-    """Read one topic as Markdown with a provenance header: the whole page, an outline, sections or code only.
+@dataclass(frozen=True)
+class _PageView:
+    """One page, loaded and reduced to what was asked for, but not yet cut to a size."""
 
-    Long views are returned in chunks cut between blocks; the continuation line gives the exact arguments
-    for the next chunk.
-    """
-    validate_reference_format(reference_format)
-    section, mode = _reading_args(offset, max_chars, section, mode)
+    info: MapInfo
+    path: list[str]
+    source: str
+    blocks: list[Block]
+    note: str = ""  # a complete short answer that replaces the blocks: an outline, or "No code blocks"
+
+
+def _load_view(
+    catalog: Catalog, url: str, section: int | str | None, mode: ReadMode, reference_format: ReferenceFormat,
+) -> _PageView:
     res = catalog.resolve(url)
     try:
         info = catalog.maps(res.host)[res.map_id]
@@ -420,18 +428,105 @@ def read_page(
         body = html_to_blocks(soup, link=_body_link(catalog, reference_format, res.host, access), images=False)
     full = [Block("heading", f"# {title}", 1), *(body or [Block("paragraph", "*No content available.*")])]
     if mode == "outline":
-        return render_page(info, titles, source, render_outline(len(view_text(full)), outline_rows(body)))
+        return _PageView(info, titles, source, [], render_outline(len(view_text(full)), outline_rows(body)))
     view = full if section is None else select_sections(body, section)
     if mode == "code":
         view = code_view(body if section is None else view)
         if not view:
             note = "No code blocks on this page." if section is None else "No code blocks in the selected sections."
-            return render_page(info, titles, source, note)
-    chunk = chunk_view(view, offset, max_chars)
+            return _PageView(info, titles, source, [], note)
+    return _PageView(info, titles, source, view)
+
+
+def _load_batch(
+    catalog: Catalog, urls: list[str], section: int | str | None, mode: ReadMode, reference_format: ReferenceFormat,
+) -> list[_PageView | str]:
+    """Each page's view, or the reason it could not be read, in the order of ``urls``."""
+    results: list[_PageView | str] = []
+    unreachable: set[str] = set()
+    for url in urls:
+        try:
+            host = catalog.host_of(url)
+            if host in unreachable:  # every further page would wait for the same timeout
+                results.append(f"skipped after a network error on {host}; try again")
+                continue
+            try:
+                results.append(_load_view(catalog, url, section, mode, reference_format))
+            except FluidtopicsError as exc:
+                if exc.status is None:
+                    unreachable.add(host)
+                raise
+        except (CatalogError, FluidtopicsError, ValueError) as exc:
+            results.append(str(exc))
+        except Exception as exc:  # one page with unexpected data must not discard the others
+            log.exception("Unexpected failure reading %s", url)
+            results.append(f"Unexpected error ({type(exc).__name__}): {exc}")
+    return results
+
+
+def _read_pages(
+    catalog: Catalog, urls: list[str], max_chars: int,
+    section: int | str | None, mode: ReadMode, reference_format: ReferenceFormat,
+) -> str:
+    results = _load_batch(catalog, urls, section, mode, reference_format)
+    if all(isinstance(result, str) for result in results):
+        reasons = "\n".join(f"- {url}: {reason}" for url, reason in zip(urls, results, strict=True))
+        raise ValueError(f"None of the {len(urls)} pages could be read:\n{reasons}")
+    # Notes are short complete answers, so only blocks share the budget.
+    chunks = iter(chunk_views([r.blocks for r in results if isinstance(r, _PageView) and r.blocks], max_chars))
+    pages = []
+    for url, result in zip(urls, results, strict=True):
+        if isinstance(result, str):
+            pages.append(render_unread_page(url, result))
+            continue
+        text = result.note
+        if result.blocks:
+            chunk = next(chunks)
+            text = chunk.text
+            if chunk.next_offset is not None:
+                text += "\n\n" + render_continuation(
+                    chunk.next_offset, section, mode, reference_format, url=result.source,
+                )
+        pages.append(render_page(result.info, result.path, result.source, text))
+    return render_batch(pages)
+
+
+def _page_urls(url: str | list[str], offset: int, max_chars: int) -> list[str]:
+    """The pages to read, without repeats; checks the rules that only apply to several pages."""
+    if isinstance(url, str):
+        return [url]
+    urls = list(dict.fromkeys(u.strip() for u in url))
+    if not 1 <= len(urls) <= MAX_PAGES:
+        raise ValueError(f"url takes 1-{MAX_PAGES} references, got {len(urls)}")
+    if len(urls) > 1 and offset > 0:
+        raise ValueError("offset works for one page only; continue each page with its own call.")
+    if max_chars < MIN_CHARS * len(urls):
+        raise ValueError(f"max_chars must be at least {MIN_CHARS} per page, so {MIN_CHARS * len(urls)} here.")
+    return urls
+
+
+def read_page(
+    catalog: Catalog, url: str | list[str], offset: int = 0, max_chars: int = 20000,
+    *, reference_format: ReferenceFormat = "compact", section: int | str | None = None, mode: ReadMode = "full",
+) -> str:
+    """Read topics as Markdown with a provenance header: the whole page, an outline, sections or code only.
+
+    Long views are returned in chunks cut between blocks; the continuation line gives the exact arguments
+    for the next chunk. Several pages share ``max_chars``, and one that fails is reported in its place.
+    """
+    validate_reference_format(reference_format)
+    section, mode = _reading_args(offset, max_chars, section, mode)
+    urls = _page_urls(url, offset, max_chars)
+    if len(urls) > 1:
+        return _read_pages(catalog, urls, max_chars, section, mode, reference_format)
+    page = _load_view(catalog, urls[0], section, mode, reference_format)
+    if page.note:
+        return render_page(page.info, page.path, page.source, page.note)
+    chunk = chunk_view(page.blocks, offset, max_chars)
     text = chunk.text
     if chunk.next_offset is not None:
         text += "\n\n" + render_continuation(chunk.next_offset, section, mode, reference_format)
-    return render_page(info, titles, source, text)
+    return render_page(page.info, page.path, page.source, text)
 
 
 def get_toc(catalog: Catalog, url: str, depth: int = 2, *, reference_format: ReferenceFormat = "compact") -> str:

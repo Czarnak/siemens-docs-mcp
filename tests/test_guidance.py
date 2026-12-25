@@ -9,7 +9,7 @@ from siemens_docs_mcp.server import DEFAULT_HOSTS, Settings, build_server
 
 # Every client pays for these texts on every turn. Before the guidance moved into the server
 # instructions, the tool definitions alone were 7293 characters (measured 2026-12-25).
-MAX_TOOL_CHARS = 5200
+MAX_TOOL_CHARS = 5400  # raised from 5200 when read_page learned to take several pages
 MAX_TOTAL_CHARS = 7293
 # Our own budget. Claude Code cuts server instructions at 4096 characters by default, so this leaves
 # room for extra hosts.
