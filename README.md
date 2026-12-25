@@ -70,16 +70,16 @@ URLs with `reference_format="url"`); other links are unchanged, and images keep 
 their alt text. Exported Markdown is not affected. The CLI continues to use reader URLs in its configuration;
 compact references are an MCP tool interface.
 
-`product` and `version` find every spelling Siemens uses for the same thing: `V21.1` also finds
-manuals labelled `21.1`, and `TIA Portal` also finds `TIAPortal`. Different versions stay apart, so
-`V21` includes neither `V21.1` nor `V21 Update 1`.
-
 To search inside a publication or chapter you already found, pass its reference as
 `scope`: `search_docs(query="GetAttribute", scope="tia:MyPublication")` or
 `scope="tia:MyPublication/MyChapter"`. Host and locale then come from the scope, and
 `product`/`version` must be omitted. Publication scope is filtered by the server, so
 its count is exact. Topic scope keeps only hits inside the topic's subtree; it reads at
 most 300 publication results, and says so when its count may be incomplete.
+
+`product` and `version` find every spelling Siemens uses for the same thing: `V21.1` also finds
+manuals labelled `21.1`, and `TIA Portal` also finds `TIAPortal`. Different versions stay apart, so
+`V21` includes neither `V21.1` nor `V21 Update 1`.
 
 To read only part of a long page, ask for its outline first:
 `read_page(url="tia:MyPublication/MyTopic", mode="outline")` lists numbered headings
