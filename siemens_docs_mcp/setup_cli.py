@@ -10,6 +10,7 @@ from pathlib import Path
 import questionary
 
 from siemens_docs_mcp.agents import AGENTS, SERVER_NAME, Agent, Computer
+from siemens_docs_mcp.bundled import HELP_URL, PluginCopy, find_copy, name_for
 from siemens_docs_mcp.config_files import ConfigError
 from siemens_docs_mcp.launch import (
     INSTALL_COMMAND,
@@ -31,7 +32,8 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument("--agent", action="append", choices=[agent.key for agent in AGENTS], metavar="NAME",
                         help="set up this agent instead of asking; can be repeated. One of: %(choices)s")
     parser.add_argument("-y", "--yes", action="store_true",
-                        help="do not ask anything; without --agent, set up every agent that was found")
+                        help="do not ask anything; without --agent, set up every agent that was found. "
+                             "A copy of the server that a plugin brings along is turned off")
     return parser.parse_args(argv)
 
 
@@ -53,7 +55,21 @@ def _server_path(yes: bool) -> Path | None:
     return install_permanently()
 
 
-def _note(agent: Agent, computer: Computer, command: Path) -> tuple[str, bool]:
+def _find_copies(agents: list[Agent], computer: Computer) -> tuple[dict[str, PluginCopy], list[Agent]]:
+    """The copies of the server that plugins bring along, by agent key, and the agents that could not be checked."""
+    copies, unchecked = {}, []
+    for agent in agents:
+        try:
+            copy = find_copy(agent, computer)
+        except ConfigError:
+            unchecked.append(agent)
+            continue
+        if copy:
+            copies[agent.key] = copy
+    return copies, unchecked
+
+
+def _note(agent: Agent, computer: Computer, command: Path, copy: PluginCopy | None) -> tuple[str, bool]:
     """What the list says about an agent, and whether it is ticked at first."""
     try:
         entry = agent.current(computer)
@@ -62,14 +78,18 @@ def _note(agent: Agent, computer: Computer, command: Path) -> tuple[str, bool]:
     if entry is None:
         return "", True
     if entry.get("command") == str(command) and not entry.get("args"):
+        if copy and copy.on:
+            return "already set up, but a plugin's copy is on too", True
         return "already set up", False
     return "set up in another way, will be updated", True
 
 
-def _choose(found: list[Agent], computer: Computer, command: Path) -> list[Agent] | None:
+def _choose(
+    found: list[Agent], computer: Computer, command: Path, copies: dict[str, PluginCopy],
+) -> list[Agent] | None:
     choices = []
     for agent in found:
-        note, ticked = _note(agent, computer, command)
+        note, ticked = _note(agent, computer, command, copies.get(agent.key))
         title = f"{agent.name}  ({note})" if note else agent.name
         choices.append(questionary.Choice(title, value=agent, checked=ticked))
     return questionary.checkbox(
@@ -78,7 +98,15 @@ def _choose(found: list[Agent], computer: Computer, command: Path) -> list[Agent
     ).ask()
 
 
-def _add_all(agents: list[Agent], computer: Computer, command: Path) -> bool:
+def _ask_to_turn_off(agents: list[Agent], copies: dict[str, PluginCopy]) -> bool | None:
+    """Whether to turn the plugins' copies off. None if the user cancels."""
+    plugins = sorted({copies[agent.key].plugin for agent in agents})
+    print(f"\n  A plugin already brings its own copy of this server ({', '.join(plugins)}) to:")
+    print(f"    {', '.join(agent.name for agent in agents)}")
+    return questionary.confirm("Turn that copy off there, so that only the installed one runs?").ask()
+
+
+def _add_all(agents: list[Agent], computer: Computer, command: Path, turn_off: dict[str, PluginCopy]) -> bool:
     """Set up every agent, also after one has failed. Returns whether all of them worked."""
     ok = True
     for agent in agents:
@@ -91,7 +119,30 @@ def _add_all(agents: list[Agent], computer: Computer, command: Path) -> bool:
         print(f"  {agent.name}: added. {agent.after}")
         if backup:
             print(f"    The old file was saved as {backup}")
+        # Only now that the installed server is in place: a failure must not leave the agent without any.
+        if copy := turn_off.get(agent.key):
+            try:
+                copy.turn_off()
+            except ConfigError as exc:
+                ok = False
+                print(f"    The plugin's copy is still on: {exc}")
+            else:
+                print(f"    The plugin's copy was turned off. To turn it on again, {copy.undo}")
     return ok
+
+
+def _keep_copies(chosen: list[Agent], copies: dict[str, PluginCopy]) -> list[Agent]:
+    """Say what follows from leaving the plugins' copies on. Returns the agents that are still worth setting up."""
+    kept = []
+    for agent in chosen:
+        copy = copies.get(agent.key)
+        if copy and copy.replaces_ours:
+            print(f"  {agent.name}: nothing to add, it keeps using the plugin's copy.")
+            continue
+        if copy:
+            print(f"  {agent.name}: both copies will run, so every tool appears twice.")
+        kept.append(agent)
+    return kept
 
 
 def _guide(args: argparse.Namespace, computer: Computer, command: Path) -> int:
@@ -103,23 +154,43 @@ def _guide(args: argparse.Namespace, computer: Computer, command: Path) -> int:
         print(f"  Not found: {', '.join(agent.name for agent in missing)}")
 
     print("\nStep 2 of 3: Choosing agents")
-    if args.agent:
-        chosen = [agent for agent in AGENTS if agent.key in args.agent]
-    elif args.yes or not found:
-        chosen = found
+    candidates = [agent for agent in AGENTS if agent.key in args.agent] if args.agent else found
+    copies, unchecked = _find_copies(candidates, computer)
+    candidates = [name_for(agent, computer, copies.get(agent.key)) for agent in candidates]
+    if args.agent or args.yes or not found:
+        chosen = candidates
     else:
-        chosen = _choose(found, computer, command)
+        chosen = _choose(candidates, computer, command, copies)
     if not chosen:
         print("  No agent chosen, nothing was changed.")
         return 0
 
+    turn_off = {agent.key: copies[agent.key] for agent in chosen if agent.key in copies and copies[agent.key].on}
+    if turn_off and not args.yes:
+        answer = _ask_to_turn_off([agent for agent in chosen if agent.key in turn_off], copies)
+        if answer is None:
+            print("  Nothing was changed.")
+            return 0
+        if not answer:
+            chosen = _keep_copies(chosen, turn_off)
+            turn_off = {}
+        if not chosen:
+            return 0
+
     print("\nStep 3 of 3: Adding the server. This will be changed:")
     for agent in chosen:
         print(f"  {agent.name}: {agent.target(computer)}")
+        if agent.key in turn_off:
+            print(f"    and the plugin's copy will be turned off: {turn_off[agent.key].target}")
     if not args.yes and not questionary.confirm("Continue?").ask():
         print("  Nothing was changed.")
         return 0
-    return 0 if _add_all(chosen, computer, command) else 1
+    ok = _add_all(chosen, computer, command, turn_off)
+    names = [agent.name for agent in chosen if agent.key in {other.key for other in unchecked}]
+    if names:
+        print(f"\nIf you use the totally-integrated-claude plugin in {', '.join(names)}, "
+              f"turn its copy of this server off:\n  {HELP_URL}")
+    return 0 if ok else 1
 
 
 def main(argv: list[str] | None = None) -> int:

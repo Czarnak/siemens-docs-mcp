@@ -90,6 +90,11 @@ Only the `siemens-docs` entry is added or updated. Settings you made in it, such
 do your other servers. Before a config file is changed, a copy is saved next to it, ending in `.siemens-docs-backup`. A
 file with errors in it is left alone. Restart the agent afterwards; Claude Desktop has to be quit completely.
 
+**With the [totally-integrated-claude](https://github.com/Czarnak/totally-integrated-claude) plugin:** the plugin brings
+its own copy of this server. If setup finds that copy in Claude Code or Copilot CLI, it asks whether to turn it off, so
+that only the installed one runs, and tells you how to turn it on again. In Copilot the installed server is then called
+`siemens-docs-local`, because a plugin's server replaces one of the same name. Run setup again if you add the plugin later.
+
 At the end, the command prints the config for agents that it does not know. Most of them take this form:
 
 ```json
@@ -107,7 +112,7 @@ At the end, the command prints the config for agents that it does not know. Most
 |--------|--------|
 | `--print` | Only print the config. |
 | `--agent NAME` | Set up this agent instead of asking which. Can be repeated: `claude-code`, `claude-desktop`, `codex`, `copilot`, `antigravity`. |
-| `--yes` | Ask nothing. Without `--agent`, every agent that was found is set up. |
+| `--yes` | Ask nothing. Without `--agent`, every agent that was found is set up. A plugin's copy of the server is turned off. |
 
 To change a setting, add it as `"env": {"SIEMENS_DOCS_LOCALE": "de-DE"}` next to `command`. In Claude Code you can also add
 the server yourself: `claude mcp add siemens-docs --scope user -e SIEMENS_DOCS_LOCALE=de-DE -- <path>`, with the path that
