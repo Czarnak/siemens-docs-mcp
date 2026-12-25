@@ -40,6 +40,7 @@ class Settings:
     hosts: tuple[str, ...]
     locale: str
     min_interval: float
+    version: str | None = None  # shown first in search results; None means the newest
 
 
 def load_settings(env: Mapping[str, str]) -> Settings:
@@ -52,7 +53,8 @@ def load_settings(env: Mapping[str, str]) -> Settings:
         raise ValueError(f"SIEMENS_DOCS_MIN_INTERVAL must be a number, got {raw!r}") from None
     if not (math.isfinite(interval) and interval >= 0):
         raise ValueError(f"SIEMENS_DOCS_MIN_INTERVAL must be >= 0, got {raw!r}")
-    return Settings(hosts, env.get("SIEMENS_DOCS_LOCALE", DEFAULT_LOCALE), interval)
+    version = env.get("SIEMENS_DOCS_VERSION", "").strip() or None
+    return Settings(hosts, env.get("SIEMENS_DOCS_LOCALE", DEFAULT_LOCALE), interval, version)
 
 
 def _instructions(settings: Settings) -> str:
@@ -60,6 +62,10 @@ def _instructions(settings: Settings) -> str:
 
     Most useful advice first: clients may cut long instructions, and extra hosts make the last part longer.
     """
+    shown = (
+        f"version {settings.version} if the page has it, otherwise the newest," if settings.version
+        else "the newest version"
+    )
     return f"""\
 Search and read Siemens documentation live.
 
@@ -67,8 +73,9 @@ Searching:
 - Use a few keywords, not a full question: any unquoted word can match, so extra words add noise.
 - Put exact names, error codes and phrases in double quotes. A quoted term must appear on the page: \
 TCON "80C8" finds only pages containing 80C8.
-- Results mix product versions. If the version matters, set `version`. Manuals with no version label, or \
-only their product's own version, are then left out, so retry without it if nothing fits.
+- Each result shows {shown} and lists references to other versions. Set `version` to get only that version. \
+Manuals with no version label, or only their product's own version, are then left out, so retry without it if \
+nothing fits.
 - Once you know the right manual, pass its reference as `scope` to search only there, or only below one \
 chapter. Leave out `product` and `version` then.
 - Use `list_publications` to find a manual or valid `product` and `version` values.
@@ -126,7 +133,7 @@ def build_server(catalog: Catalog, settings: Settings) -> MCPServer:
                 )
             return tools.search_docs(
                 catalog, query, host or settings.hosts[0], locale or settings.locale, product, version, limit,
-                reference_format=reference_format,
+                reference_format=reference_format, default_version=settings.version,
             )
 
     @server.tool(description=(
