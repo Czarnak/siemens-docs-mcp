@@ -32,6 +32,21 @@ def default_cache_dir(env: Mapping[str, str], platform: str = sys.platform) -> P
     return base / "siemens-docs-mcp"
 
 
+def write_json(path: Path, payload: object) -> None:
+    """Write next to the target, then rename: another session never sees a half-written file. Raises OSError."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=path.parent, suffix=".tmp", delete=False) as file:
+        temp = Path(file.name)
+        try:
+            json.dump(payload, file, ensure_ascii=False, separators=(",", ":"))
+            file.close()  # Windows does not rename a file that is still open
+            os.replace(temp, path)
+        except OSError:
+            file.close()
+            temp.unlink(missing_ok=True)
+            raise
+
+
 class MapStore:
     """One JSON file per host.
 
@@ -65,17 +80,7 @@ class MapStore:
 
     def save(self, host: str, keys: Sequence[str], maps: list[dict]) -> None:
         payload = {"saved_at": self._clock(), "keys": list(keys), "maps": maps}
-        temp = None
         try:
-            self._folder.mkdir(parents=True, exist_ok=True)
-            # Write next to the target, then rename: another session never sees a half-written file.
-            with tempfile.NamedTemporaryFile(
-                "w", encoding="utf-8", dir=self._folder, suffix=".tmp", delete=False
-            ) as file:
-                temp = file.name
-                json.dump(payload, file, ensure_ascii=False, separators=(",", ":"))
-            os.replace(temp, self._path(host))
+            write_json(self._path(host), payload)
         except OSError as exc:
             log.warning("Could not save the catalog of %s: %s", host, exc)
-            if temp:
-                Path(temp).unlink(missing_ok=True)

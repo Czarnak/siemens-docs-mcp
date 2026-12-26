@@ -7,7 +7,7 @@ import pytest
 
 from siemens_docs_mcp.catalog import _MAP_KEYS, Catalog, CatalogError, Resolved
 from siemens_docs_mcp.client import FluidtopicsError
-from siemens_docs_mcp.server import _map_store
+from siemens_docs_mcp.server import _cache_folder
 from siemens_docs_mcp.store import MapStore, default_cache_dir
 from tests.conftest import IOX_HOST, TIA_HOST, FakeClient, make_map
 
@@ -201,7 +201,7 @@ def test_default_cache_dir(monkeypatch):
 
 
 def test_cache_dir_setting(tmp_path):
-    _map_store({"SIEMENS_DOCS_CACHE_DIR": f" {tmp_path} "}).save(TIA_HOST, _MAP_KEYS, [{"id": "a"}])
+    MapStore(_cache_folder({"SIEMENS_DOCS_CACHE_DIR": f" {tmp_path} "})).save(TIA_HOST, _MAP_KEYS, [{"id": "a"}])
     assert (tmp_path / f"catalog-{TIA_HOST}.json").exists()
 
 
@@ -210,4 +210,4 @@ def test_no_home_folder_means_no_saved_lists(monkeypatch):
         raise RuntimeError("Could not determine home directory.")
 
     monkeypatch.setattr(Path, "home", no_home)
-    assert _map_store({}) is None
+    assert _cache_folder({}) is None
