@@ -25,7 +25,7 @@ from dataclasses import dataclass
 from typing import Literal
 
 from bs4 import BeautifulSoup, Tag
-from bs4.element import NavigableString
+from bs4.element import Comment, NavigableString
 from markdownify import markdownify
 
 BlockKind = Literal["heading", "paragraph", "code", "table", "list", "quote", "other"]
@@ -228,14 +228,53 @@ def _render_block(tag: Tag, opts: _Options) -> list[Block]:
     if name in {"script", "style", "head", "nav", "button", "form"}:
         return []
 
+    # --- Inline markup around text, such as a link with a bold word ---
+    if _is_inline(tag) and tag.find(True) and _has_own_text(tag):
+        return _block("paragraph", _clean_text(_inline_to_md(tag, opts)))
+
     # --- Unknown tag: try to render children ---
-    pieces = [b for child in tag.children if isinstance(child, Tag) for b in _render_block(child, opts)]
+    pieces = [b for blocks in _render_children(tag, opts) for b in blocks] if tag.find(True) else []
     if pieces:
         return pieces
     # Inline-only unknown tag (dl, details, ...): keep its text via markdownify.
     if tag.get_text(strip=True):
         return _block("other", _markdownify(tag, opts))
     return []
+
+
+def _is_inline(tag: Tag) -> bool:
+    """Whether the tag is inline markup with nothing but inline markup inside."""
+    return all(t.name.lower() in _INLINE_TAGS for t in (tag, *tag.find_all(True)))
+
+
+def _has_own_text(tag: Tag) -> bool:
+    return any(isinstance(c, NavigableString) and not isinstance(c, Comment) and c.strip() for c in tag.children)
+
+
+def _render_children(tag: Tag, opts: _Options, skip: Tag | None = None) -> list[list[Block]]:
+    """Render the children of a container, one list of blocks per child.
+
+    Text that stands directly in the container has no tag of its own. It forms a paragraph together with the
+    inline markup around it, so that "Open <b>File</b> menu" stays one sentence.
+    """
+    mixed = _has_own_text(tag)
+    result: list[list[Block]] = []
+    run: list[str] = []
+
+    def end_run() -> None:
+        result.append(_block("paragraph", _clean_text("".join(run))))
+        run.clear()
+
+    for child in tag.children:
+        if child is skip or isinstance(child, Comment):
+            continue
+        if mixed and (isinstance(child, NavigableString) or _is_inline(child)):
+            run.append(_inline_to_md(child, opts))
+        elif isinstance(child, Tag):
+            end_run()
+            result.append(_render_block(child, opts))
+    end_run()
+    return result
 
 
 def _markdownify(tag: Tag, opts: _Options) -> str:
@@ -448,12 +487,7 @@ def _render_admonition(div: Tag, opts: _Options) -> str:
         others = [c for c in div.get("class", []) if c != "admonition"]
         label = others[0].capitalize() if others else "Note"
 
-    body = [
-        b.text
-        for child in div.children
-        if isinstance(child, Tag) and child is not title
-        for b in _render_block(child, opts)
-    ]
+    body = [b.text for blocks in _render_children(div, opts, skip=title) for b in blocks]
     if not body:
         return f"> **{label}:**"
     lines = "\n\n".join(body).split("\n")
@@ -463,13 +497,10 @@ def _render_admonition(div: Tag, opts: _Options) -> str:
 
 
 def _render_div(div: Tag, opts: _Options) -> list[Block]:
-    """Render a <div> by visiting its block-level children."""
+    """Render a <div> by visiting its children."""
     result: list[Block] = []
     previous: str | None = None
-    for child in div.children:
-        if not isinstance(child, Tag):
-            continue
-        blocks = _render_block(child, opts)
+    for blocks in _render_children(div, opts):
         if not blocks:
             continue
         # Remove adjacent duplicates (wrapper divs sometimes duplicate content), compared per child as before.

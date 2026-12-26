@@ -71,6 +71,28 @@ def test_list_item_keeps_code_and_tables() -> None:
     assert "4. One\n\n  Two" in md, md
 
 
+@pytest.mark.parametrize(("html", "expected"), [
+    ("Open <b>File</b> menu", "Open **File** menu"),
+    ("plain", "plain"),
+    ("Before <b>b</b><p>para</p>after", "Before **b**\n\npara\n\nafter"),
+    ("<span>Open <b>File</b> menu</span>", "Open **File** menu"),
+    ('See <a href="u">this <b>page</b></a>.', "See [this **page**](u)."),
+    ('<a href="u">this <b>page</b></a>', "[this **page**](u)"),
+    ("<section>Text<pre>a\n  b</pre></section>", "Text\n\n```\na\n  b\n```"),
+    ("Text<span><pre>a\n  b</pre></span>", "Text\n\n```\na\n  b\n```"),
+    ("Text<!-- hidden -->", "Text"),
+], ids=["inline", "only text", "around a block", "in a span", "link", "link alone", "section", "block in a span", "comment"])
+def test_text_directly_in_a_div_is_kept(html, expected) -> None:
+    assert html_to_markdown(f"<div>{html}</div>", "T") == f"# T\n\n{expected}\n"
+    in_list = html_to_markdown(f"<ul><li><div>{html}</div></li></ul>", "T")
+    assert in_list == "# T\n\n- " + expected.replace("\n", "\n  ").replace("\n  \n", "\n\n") + "\n"
+
+
+def test_text_directly_in_an_admonition_is_kept() -> None:
+    html = '<div class="admonition note"><p class="admonition-title">Note</p>Mind <b>the</b> gap<p>More</p></div>'
+    assert "> **Note:** Mind **the** gap\n>\n> More" in html_to_markdown(html, "T")
+
+
 def test_unknown_inline_only_tag_not_dropped() -> None:
     md = html_to_markdown("<dl><dt>Term</dt><dd>Definition</dd></dl><pre>x = 1\ny = 2</pre>", "T")
     assert "Term" in md and "Definition" in md
