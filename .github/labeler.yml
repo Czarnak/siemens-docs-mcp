@@ -10,6 +10,10 @@
       - any-glob-to-any-file:
           - "siemens_docs_mcp/server.py"
           - "siemens_docs_mcp/tools.py"
+          - "siemens_docs_mcp/advisor*.py"
+          - "siemens_docs_mcp/firmware.py"
+          - "tests/test_advisories.py"
+          - "tests/test_firmware.py"
           - "tests/test_server.py"
           - "tests/test_tools.py"
 

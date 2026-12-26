@@ -1,6 +1,6 @@
 # Siemens Docs MCP
 
-An MCP server that lets an AI assistant search and read Siemens documentation live — any publication on `docs.tia.siemens.cloud` (TIA Portal, STEP 7, WinCC Unified, Openness, …) and `docs.industrial-operations-x.siemens.cloud` (Industrial Operations X) — and look up product datasheets, plus a CLI that exports a whole publication to a tree of Markdown files.
+An MCP server that lets an AI assistant search and read Siemens documentation live — any publication on `docs.tia.siemens.cloud` (TIA Portal, STEP 7, WinCC Unified, Openness, …) and `docs.industrial-operations-x.siemens.cloud` (Industrial Operations X) — look up product datasheets, and check devices against Siemens' security advisories, plus a CLI that exports a whole publication to a tree of Markdown files.
 
 Built to solve the problem of documentation portals that only offer low-quality PDF exports or JavaScript-rendered web views, making the content difficult to search, reference, or feed to AI tools.
 
@@ -112,6 +112,7 @@ At the end, the command prints the config for agents that it does not know. Most
 |--------|--------|
 | `--print` | Only print the config. |
 | `--agent NAME` | Set up this agent instead of asking which. Can be repeated: `claude-code`, `claude-desktop`, `codex`, `copilot`, `antigravity`. |
+| `--advisories` | Also turn on the [security advisory check](#security-advisories), without asking about it. |
 | `--yes` | Ask nothing. Without `--agent`, every agent that was found is set up. A plugin's copy of the server is turned off. |
 
 To change a setting, add it as `"env": {"SIEMENS_DOCS_LOCALE": "de-DE"}` next to `command`. In Claude Code you can also add
@@ -130,6 +131,7 @@ Tools:
 | `get_toc`           | Table of contents of a publication or of the subtree under a topic reference. |
 | `list_publications` | List publications, 50 per call (`offset` continues); discover valid `product` / `version` values. |
 | `read_datasheet`    | Technical data of a hardware product by article number (`product`), optionally only one `section`; a description returns matching article numbers. |
+| `check_advisories`  | Security advisories for up to 100 `devices`, each with a `product` and optionally its `firmware`. Off by default, see [Security advisories](#security-advisories). |
 
 The four documentation tools emit compact references by default. Publication references use
 `<prefix>:<mapId>`; topic references use `<prefix>:<mapId>/<contentId>`, for example
@@ -219,6 +221,30 @@ in double quotes.
 If Siemens' servers have a fault, the tools say so instead of reporting that something does not exist. When a product
 comes back without data, `read_datasheet` also asks for a product that is known to have some, to tell the two apart.
 
+#### Security advisories
+
+`check_advisories` tells you which [Siemens security advisories](https://www.siemens.com/cert) apply to a device, which
+firmware fixes them, and what to do when there is no fix. It is off by default. To turn it on, run
+`siemens-docs-setup --advisories`, or set `SIEMENS_DOCS_ADVISORIES` to `on` in the config of your agent. The copy that the
+totally-integrated-claude plugin brings along needs the setting too.
+
+```text
+check_advisories(devices=[{"product": "6ES7515-2AM02-0AB0", "firmware": "2.9.7"}])
+```
+
+One device returns every advisory with its fix, workaround and link. Several devices, such as the hardware list of a
+project, return a table with the worst first. Things to know:
+
+- **Firmware:** give all parts of the version if you can. `2.9` stands for every version from 2.9 up to 2.10, so some
+  advisories are then listed as "may apply". The same happens without a version.
+- **Product:** use the article number. Many advisories name only a product family, such as "SIMATIC S7-1500 CPU family";
+  these are found as well for most CPUs. For other devices, also try a short product name, such as `Unified Comfort Panels`.
+- **No match does not mean safe.** Siemens does not name every product in the same way.
+
+The first use downloads all advisories, about 32 MB, which can take a minute on a slow connection. Only an index of about
+4 MB is kept, as `advisories.json` in the folder described below. After that, new and changed advisories are fetched once a
+day, when you ask.
+
 Environment variables:
 
 | Variable                     | Default  | Meaning                                                          |
@@ -227,7 +253,8 @@ Environment variables:
 | `SIEMENS_DOCS_LOCALE`        | `en-US`  | Default locale for search and listings.                          |
 | `SIEMENS_DOCS_VERSION`       | (newest) | Version that `search_docs` shows when a page has several, e.g. `V21`. |
 | `SIEMENS_DOCS_MIN_INTERVAL`  | `0.3`    | Minimum seconds between requests to a host.                      |
-| `SIEMENS_DOCS_CACHE_DIR`     | (per user) | Folder for the saved publication lists.                        |
+| `SIEMENS_DOCS_CACHE_DIR`     | (per user) | Folder for the saved publication lists and security advisories. |
+| `SIEMENS_DOCS_ADVISORIES`    | `off`    | `on` adds the `check_advisories` tool.                           |
 
 The first call ever to a host downloads its publication list, which takes a few seconds. The server then keeps
 the part it needs on disk, so later sessions start without that wait. The files go to
@@ -309,6 +336,7 @@ Fluidtopics (the platform behind both portals) exposes a REST API that the brows
 4. **Content** — `GET /api/khub/maps/{mapId}/topics/{contentId}/content` returns raw HTML, converted to Markdown with [markdownify](https://github.com/matthewwithanm/python-markdownify).
 
 5. **Datasheets** — `POST https://mcp.siemens.com/tools/siemens_product_datasheet` returns the technical data; for PDF-only products, the linked PDF is read with [pypdf](https://github.com/py-pdf/pypdf).
+6. **Security advisories** — `GET https://cert-portal.siemens.com/productcert/csaf/…` returns the list of advisories and each one as JSON in the CSAF format.
 
 Requests to the documentation hosts are throttled per host and retried once on 401/403/429/5xx.
 

@@ -26,12 +26,13 @@ as well.
 
 | Path | Covers |
 | --- | --- |
-| `siemens_docs_mcp/server.py`, `tools.py` | The MCP server and the five tools (`search_docs`, `read_page`, `get_toc`, `list_publications`, `read_datasheet`) |
+| `siemens_docs_mcp/server.py`, `tools.py` | The MCP server and the tools (`search_docs`, `read_page`, `get_toc`, `list_publications`, `read_datasheet`, and the optional `check_advisories`) |
 | `siemens_docs_mcp/cli.py`, `writer.py`, `configs/` | The `siemens-docs-export` command, its YAML config, and the Markdown file writer |
 | `siemens_docs_mcp/setup_cli.py`, `agents.py`, `config_files.py`, `launch.py` | The `siemens-docs-setup` command: its questions, the known agents, safe changes to config files, and finding the installed program |
 | `siemens_docs_mcp/converter.py`, `content.py` | HTML cleaning and HTML-to-Markdown conversion |
 | `siemens_docs_mcp/images.py` | Numbering the pictures on a page and loading them |
 | `siemens_docs_mcp/datasheets.py`, `datasheet_text.py` | The client for product datasheets, and turning structured or PDF datasheets into text |
+| `siemens_docs_mcp/advisories.py`, `advisory_index.py`, `advisory_match.py`, `advisory_text.py`, `firmware.py` | Security advisories: downloading them, the index on disk, finding those for a device, the answer as text, and comparing firmware versions |
 | `siemens_docs_mcp/client.py`, `catalog.py`, `store.py`, `toc.py` | The Fluid Topics HTTP client, the per-host publication catalog, its copy on disk, and TOC parsing |
 | `tests/` | pytest suite; HTML samples used by the converter tests live in `tests/fixtures/` |
 

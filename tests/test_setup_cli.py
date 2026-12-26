@@ -11,6 +11,7 @@ from siemens_docs_mcp.config_files import ConfigError
 from siemens_docs_mcp.launch import LaunchError
 
 PROGRAM = Path("/tools/siemens-docs-mcp")
+ADVISORIES = "Add a check for Siemens security advisories? Its first use downloads about 32 MB."
 
 
 class Answer:
@@ -28,6 +29,7 @@ class Session:
         self.home, self.capsys = home, capsys
         self.tick = lambda choices: [c.value for c in choices if c.checked]  # what Enter alone would give
         self.confirm = True
+        self.advisories = False
         self.questions = []
         self.temporary = False
         self.terminal = True
@@ -40,7 +42,7 @@ class Session:
 
         def confirm(message, **_):
             self.questions.append(message)
-            return Answer(self.confirm)
+            return Answer(self.advisories if message == ADVISORIES else self.confirm)
 
         monkeypatch.setattr(setup_cli.questionary, "checkbox", checkbox)
         monkeypatch.setattr(setup_cli.questionary, "confirm", confirm)
@@ -73,7 +75,7 @@ CONFIG = {"mcpServers": {"siemens-docs": {"command": str(PROGRAM), "args": []}}}
 
 def test_guided_run(session):
     assert session.run() == 0
-    assert session.questions == [["Codex", "GitHub Copilot (VS Code, Copilot CLI)"], "Continue?"]
+    assert session.questions == [["Codex", "GitHub Copilot (VS Code, Copilot CLI)"], ADVISORIES, "Continue?"]
     assert session.added() == {"codex", "copilot"}
     assert "Not found: Claude Code, Claude Desktop, Antigravity" in session.out
     assert str(session.home / ".codex" / "config.toml") in session.out
@@ -83,7 +85,7 @@ def test_guided_run(session):
 def test_second_run_ticks_nothing(session):
     session.run()
     session.run()
-    assert session.questions[2] == [
+    assert session.questions[3] == [
         "Codex  (already set up)", "GitHub Copilot (VS Code, Copilot CLI)  (already set up)",
     ]
     assert "nothing was changed" in session.out
@@ -179,6 +181,53 @@ def test_failed_install(session, monkeypatch):
     assert "no uv here" in session.err
 
 
+def settings_of(session):
+    computer = Computer("linux", session.home, {}, lambda name: None)
+    return {agent.key: (agent.current(computer) or {}).get("env") for agent in AGENTS if agent.current(computer)}
+
+
+ON = {"SIEMENS_DOCS_ADVISORIES": "on"}
+
+
+def test_advisories_are_off_unless_wanted(session):
+    session.run()
+    assert settings_of(session) == {"codex": None, "copilot": None}
+
+
+def test_advisories_can_be_turned_on(session):
+    session.advisories = True
+    session.run()
+    assert settings_of(session) == {"codex": ON, "copilot": ON}
+    assert printed_config(session.out)["mcpServers"]["siemens-docs"]["env"] == ON
+
+
+@pytest.mark.parametrize("value", ["on", "off"])
+def test_advisories_are_not_asked_about_twice(session, value):
+    (session.home / ".codex" / "config.toml").write_text(
+        f'[mcp_servers.siemens-docs]\ncommand = "uvx"\n[mcp_servers.siemens-docs.env]\n'
+        f'SIEMENS_DOCS_ADVISORIES = "{value}"\n', encoding="utf-8",
+    )
+    session.run("--agent", "codex")
+    assert session.questions == ["Continue?"]
+    assert settings_of(session) == {"codex": {"SIEMENS_DOCS_ADVISORIES": value}}
+
+
+def test_advisories_option_keeps_other_settings(session):
+    (session.home / ".codex" / "config.toml").write_text(
+        '[mcp_servers.siemens-docs]\ncommand = "uvx"\nargs = ["siemens-docs-mcp"]\n'
+        '[mcp_servers.siemens-docs.env]\nSIEMENS_DOCS_VERSION = "V20"\n', encoding="utf-8",
+    )
+    assert session.run("--yes", "--advisories") == 0
+    assert session.questions == []
+    assert settings_of(session) == {"codex": {"SIEMENS_DOCS_VERSION": "V20", **ON}, "copilot": ON}
+
+
+def test_cancelling_the_advisories_question_changes_nothing(session):
+    session.advisories = None
+    assert session.run() == 0
+    assert session.added() == set()
+
+
 TURN_OFF = "Turn that copy off there, so that only the installed one runs?"
 
 
@@ -214,7 +263,7 @@ def copilot_entries(session):
 @pytest.mark.parametrize("options", [[], ["--yes"], ["--agent", "copilot", "--yes"]], ids=" ".join)
 def test_plugin_copy_is_turned_off(session, plugin, options):
     assert session.run(*options) == 0
-    assert session.questions[1:] == ([] if options else [TURN_OFF, "Continue?"])
+    assert session.questions[1:] == ([] if options else [TURN_OFF, ADVISORIES, "Continue?"])
     assert not plugin.on
     assert copilot_entries(session) == {"siemens-docs-local"}
     assert "To turn it on again, do this" in session.out

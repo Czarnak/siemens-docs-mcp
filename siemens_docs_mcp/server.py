@@ -13,8 +13,12 @@ from typing import Literal
 from mcp.server import MCPServer
 from mcp.server.mcpserver import Image
 from mcp.server.mcpserver.exceptions import ToolError
+from pydantic import BaseModel
 
 from siemens_docs_mcp import tools
+from siemens_docs_mcp.advisories import SETTING as ADVISORIES_SETTING
+from siemens_docs_mcp.advisories import AdvisoryClient, AdvisoryError
+from siemens_docs_mcp.advisory_index import AdvisoryIndex
 from siemens_docs_mcp.catalog import (
     HOST_ALIASES,
     Catalog,
@@ -45,6 +49,20 @@ class Settings:
     locale: str
     min_interval: float
     version: str | None = None  # shown first in search results; None means the newest
+    advisories: bool = False
+
+
+class DeviceInput(BaseModel):
+    product: str
+    firmware: str | None = None
+
+
+def _is_on(value: str) -> bool:
+    if value.strip().lower() in ("on", "true", "yes", "1"):
+        return True
+    if value.strip().lower() in ("", "off", "false", "no", "0"):
+        return False
+    raise ValueError(f"{ADVISORIES_SETTING} must be on or off, got {value!r}")
 
 
 def load_settings(env: Mapping[str, str]) -> Settings:
@@ -58,17 +76,18 @@ def load_settings(env: Mapping[str, str]) -> Settings:
     if not (math.isfinite(interval) and interval >= 0):
         raise ValueError(f"SIEMENS_DOCS_MIN_INTERVAL must be >= 0, got {raw!r}")
     version = env.get("SIEMENS_DOCS_VERSION", "").strip() or None
-    return Settings(hosts, env.get("SIEMENS_DOCS_LOCALE", DEFAULT_LOCALE), interval, version)
+    advisories = _is_on(env.get(ADVISORIES_SETTING, ""))
+    return Settings(hosts, env.get("SIEMENS_DOCS_LOCALE", DEFAULT_LOCALE), interval, version, advisories)
 
 
-def _map_store(env: Mapping[str, str]) -> MapStore | None:
-    """Where publication lists are kept between sessions; None if this account has no home folder."""
+def _cache_folder(env: Mapping[str, str]) -> Path | None:
+    """Where downloaded lists are kept between sessions; None if this account has no home folder."""
     if folder := env.get("SIEMENS_DOCS_CACHE_DIR", "").strip():
-        return MapStore(Path(folder).expanduser())
+        return Path(folder).expanduser()
     try:
-        return MapStore(default_cache_dir(env))
+        return default_cache_dir(env)
     except RuntimeError as exc:
-        log.warning("The catalog will not be saved: %s", exc)
+        log.warning("Downloaded lists will not be saved: %s", exc)
         return None
 
 
@@ -80,6 +99,10 @@ def _instructions(settings: Settings) -> str:
     shown = (
         f"version {settings.version} if the page has it, otherwise the newest," if settings.version
         else "the newest version"
+    )
+    advisories = (
+        "\n- `check_advisories` finds known security vulnerabilities of devices, and the firmware that fixes them. Give "
+        "the firmware if you can. Never call a device safe because nothing was found." if settings.advisories else ""
     )
     return f"""\
 Search and read Siemens documentation live.
@@ -104,7 +127,7 @@ wiring diagram.
 
 Hardware:
 - `read_datasheet` gives the technical data of a product. For wiring and configuration, search its quoted \
-article number in the manuals.
+article number in the manuals.{advisories}
 
 References: results give compact references, <prefix>:<mapId> for a publication and \
 <prefix>:<mapId>/<contentId> for a topic. Every `url` and `scope` accepts them, as well as reader URLs. \
@@ -119,14 +142,18 @@ def _tool_errors() -> Iterator[None]:
     """Map expected failures to ToolError so the message reaches the agent without a traceback."""
     try:
         yield
-    except (CatalogError, FluidtopicsError, DatasheetError, ValueError) as exc:
+    except (CatalogError, FluidtopicsError, DatasheetError, AdvisoryError, ValueError) as exc:
         raise ToolError(str(exc)) from None
     except Exception as exc:  # API shape drift etc.: name the failure instead of a bare "Error executing tool"
         log.exception("Unexpected tool failure")
         raise ToolError(f"Unexpected error ({type(exc).__name__}): {exc}") from None
 
 
-def build_server(catalog: Catalog, settings: Settings, datasheets: DatasheetClient | None = None) -> MCPServer:
+def build_server(
+    catalog: Catalog, settings: Settings, datasheets: DatasheetClient | None = None,
+    advisories: AdvisoryIndex | None = None,
+) -> MCPServer:
+    """``advisories`` is only used when the settings turn them on."""
     datasheets = datasheets or DatasheetClient()
     hosts_doc = f"Allowed hosts: {', '.join(settings.hosts)} (default: {settings.hosts[0]})."
     server = MCPServer("siemens-docs-mcp", instructions=_instructions(settings))
@@ -223,13 +250,30 @@ def build_server(catalog: Catalog, settings: Settings, datasheets: DatasheetClie
         with _tool_errors():
             return tools.read_datasheet(datasheets, product, section, settings.locale)
 
+    if settings.advisories:
+        index = advisories or AdvisoryIndex(AdvisoryClient(), None)
+
+        @server.tool(structured_output=False, description=(
+            "Siemens security advisories for devices: known vulnerabilities, fixing firmware and workarounds. "
+            f"`devices` takes 1-{tools.MAX_DEVICES} entries with `product` (article number, or a short product name) "
+            "and `firmware`, such as 2.9.7. One device gives all details, several give a table. The first call "
+            "downloads all advisories, which can take a minute."
+        ))
+        def check_advisories(devices: list[DeviceInput]) -> str:
+            with _tool_errors():
+                return tools.check_advisories(index, datasheets, [(d.product, d.firmware) for d in devices])
+
     return server
 
 
 def main() -> None:
     settings = load_settings(os.environ)
-    catalog = Catalog(settings.hosts, lambda h: FluidtopicsClient(h, settings.min_interval), store=_map_store(os.environ))
-    build_server(catalog, settings).run()
+    folder = _cache_folder(os.environ)
+    catalog = Catalog(
+        settings.hosts, lambda h: FluidtopicsClient(h, settings.min_interval), store=MapStore(folder) if folder else None,
+    )
+    advisories = AdvisoryIndex(AdvisoryClient(), folder) if settings.advisories else None
+    build_server(catalog, settings, advisories=advisories).run()
 
 
 if __name__ == "__main__":

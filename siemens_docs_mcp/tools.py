@@ -4,10 +4,14 @@ from __future__ import annotations
 import logging
 import re
 from collections.abc import Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 
 from bs4 import BeautifulSoup
 
+from siemens_docs_mcp.advisory_index import AdvisoryIndex
+from siemens_docs_mcp.advisory_match import Device, Matcher
+from siemens_docs_mcp.advisory_text import render_device, render_list
 from siemens_docs_mcp.catalog import (
     SW_VERSION_KEY,
     TIA_VERSION_KEY,
@@ -82,6 +86,7 @@ SCOPE_PAGE_SIZE = 100
 MAX_SCOPE_PAGES = 3
 # Some Industrial Operations X pages exist in 16 versions; the rest are reachable with a version filter.
 MAX_OTHER_VERSIONS = 3
+MAX_DEVICES = 100
 MAX_DATASHEET_CHARS = 20_000  # as read_page by default; a CPU datasheet is about this long
 # Start of a Siemens article number without spaces, such as 6ES7131-6BF01-0BA0 or 3RV2021.
 _ARTICLE_NUMBER = re.compile(r"\d[A-Z]{2}\d[-0-9A-Z]*")
@@ -682,3 +687,35 @@ def read_datasheet(client: DatasheetClient, product: str, section: str | None = 
         raise ValueError(f'{intro}No Siemens article matches "{product}". Use a product family, a rating or the start '
                          "of an article number.")
     return f"{intro}Articles matching \"{product}\"; pass one number as `product`:\n{render_articles(articles, total)}"
+
+
+def _catalog_name(client: DatasheetClient, article_number: str) -> str | None:
+    """What Siemens' product catalog calls an article. Only a help for the search, so a failure does not matter."""
+    try:
+        articles, _ = client.search(article_number, limit=3)
+    except DatasheetError as exc:
+        log.warning("No catalog name for %s: %s", article_number, exc)
+        return None
+    return next((article.description for article in articles if article.number == article_number), None)
+
+
+def check_advisories(
+    index: AdvisoryIndex, datasheets: DatasheetClient, devices: Sequence[tuple[str, str | None]],
+) -> str:
+    """Security advisories for (product, firmware) pairs: everything about a single one, a table for several."""
+    if not 1 <= len(devices) <= MAX_DEVICES:
+        raise ValueError(f"devices takes 1 to {MAX_DEVICES} entries, got {len(devices)}.")
+    parsed, problems = [], []
+    for product, firmware in devices:
+        try:
+            parsed.append(Device.parse(product, firmware))
+        except ValueError as exc:
+            problems.append(f"{product or 'empty product'}: {exc}")
+    if problems:  # all at once, so that a long list does not need one attempt per mistake
+        raise ValueError("\n".join(problems))
+
+    snapshot = index.get()
+    matcher = Matcher(snapshot.advisories.values(), lambda number: _catalog_name(datasheets, number))
+    with ThreadPoolExecutor(4) as pool:  # products that no advisory lists are looked up online
+        reports = list(pool.map(matcher.report, dict.fromkeys(parsed)))
+    return render_device(reports[0], snapshot) if len(reports) == 1 else render_list(reports, snapshot)

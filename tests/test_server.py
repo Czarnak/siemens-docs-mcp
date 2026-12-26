@@ -22,6 +22,16 @@ def test_load_settings_bad_interval(bad):
         load_settings({"SIEMENS_DOCS_MIN_INTERVAL": bad})
 
 
+@pytest.mark.parametrize(("value", "on"), [("on", True), (" True ", True), ("1", True), ("off", False), ("", False)])
+def test_load_settings_advisories(value, on):
+    assert load_settings({"SIEMENS_DOCS_ADVISORIES": value}).advisories is on
+
+
+def test_load_settings_bad_advisories():
+    with pytest.raises(ValueError, match="on or off"):
+        load_settings({"SIEMENS_DOCS_ADVISORIES": "maybe"})
+
+
 @pytest.fixture
 def server(catalog):
     return build_server(catalog, Settings(DEFAULT_HOSTS, "en-US", 0.0))
