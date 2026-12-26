@@ -7,7 +7,7 @@ from __future__ import annotations
 import shutil
 import subprocess
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, NamedTuple, Protocol
 
@@ -21,6 +21,8 @@ from siemens_docs_mcp.config_files import (
 )
 
 SERVER_NAME = "siemens-docs"
+# For agents where a plugin that brings the server along would replace an entry called SERVER_NAME.
+NAME_BESIDE_PLUGIN = "siemens-docs-local"
 
 
 class Computer(NamedTuple):
@@ -43,6 +45,21 @@ class Computer(NamedTuple):
         if self.platform == "darwin":
             return self.home / "Library" / "Application Support"
         return self.folder("XDG_CONFIG_HOME", ".config")
+
+
+def run_program(program: str, arguments: list[str]) -> str:
+    """Run an agent's own command and return what it printed. Raises ConfigError if it fails."""
+    name = Path(program).stem
+    try:
+        done = subprocess.run(
+            [program, *arguments], check=False, stdin=subprocess.DEVNULL, capture_output=True,
+            encoding="utf-8", errors="replace", timeout=60,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise ConfigError(f"the {name} command failed: {exc}") from exc
+    if done.returncode:
+        raise ConfigError(f"the {name} command failed: {(done.stderr or done.stdout).strip()}")
+    return done.stdout
 
 
 class Agent(Protocol):
@@ -74,6 +91,11 @@ class FileAgent:
     programs: tuple[str, ...] = ()  # ...or one of these is on PATH
     fmt: Format = JSON
     extra: dict[str, Any] = field(default_factory=dict)  # fields that this agent needs in a new entry
+    server_name: str = SERVER_NAME
+
+    def beside_plugin(self) -> FileAgent:
+        """The same agent, with an entry name that a plugin does not take. An entry with the usual name moves there."""
+        return replace(self, server_name=NAME_BESIDE_PLUGIN)
 
     def is_installed(self, computer: Computer) -> bool:
         return any(p.exists() for p in self.traces(computer)) or any(computer.which(p) for p in self.programs)
@@ -82,13 +104,15 @@ class FileAgent:
         return str(self.config(computer))
 
     def current(self, computer: Computer) -> dict[str, Any] | None:
-        return read_server(self.config(computer), self.fmt, SERVER_NAME)
+        return read_server(self.config(computer), self.fmt, self.server_name)
 
     def add(self, computer: Computer, command: str) -> Path | None:
+        config = self.config(computer)
+        old_name = SERVER_NAME if self.server_name != SERVER_NAME else None
         entry = {"command": command, "args": []}  # args too: an entry that used uvx has some, which must go
-        if self.current(computer) is None:
+        if self.current(computer) is None and not (old_name and read_server(config, self.fmt, old_name)):
             entry = {**self.extra, **entry}
-        return write_server(self.config(computer), self.fmt, SERVER_NAME, entry)
+        return write_server(config, self.fmt, self.server_name, entry, old_name)
 
 
 class ClaudeCode:
@@ -124,24 +148,12 @@ class ClaudeCode:
         if not claude:
             raise ConfigError(f"the claude command was not found. Where it is available, run: {by_hand}")
         if old:  # `claude mcp add` refuses to change an existing entry
-            self._run(claude, ["mcp", "remove", SERVER_NAME, "--scope", "user"])
+            run_program(claude, ["mcp", "remove", SERVER_NAME, "--scope", "user"])
         try:
-            self._run(claude, self._add_arguments(command, env))
+            run_program(claude, self._add_arguments(command, env))
         except ConfigError as exc:  # the old entry may be gone now, so say how to get it back
             raise ConfigError(f"{exc}. To try it yourself, run: {by_hand}") from exc
         return None
-
-    @staticmethod
-    def _run(claude: str, arguments: list[str]) -> None:
-        try:
-            done = subprocess.run(
-                [claude, *arguments], check=False, stdin=subprocess.DEVNULL, capture_output=True,
-                encoding="utf-8", errors="replace", timeout=60,
-            )
-        except (OSError, subprocess.TimeoutExpired) as exc:
-            raise ConfigError(f"the claude command failed: {exc}") from exc
-        if done.returncode:
-            raise ConfigError(f"the claude command failed: {(done.stderr or done.stdout).strip()}")
 
 
 def _claude_desktop_folder(computer: Computer) -> Path:

@@ -1,4 +1,4 @@
-"""Reads and changes one server entry in an agent's config file, and leaves the rest of the file as it is."""
+"""Reads and changes one setting in an agent's config file, and leaves the rest of the file as it is."""
 from __future__ import annotations
 
 import json
@@ -61,24 +61,57 @@ def read_server(path: Path, fmt: Format, name: str) -> dict[str, Any] | None:
     return entry if isinstance(entry, dict) else None
 
 
-def write_server(path: Path, fmt: Format, name: str, entry: dict[str, Any]) -> Path | None:
+def write_server(
+    path: Path, fmt: Format, name: str, entry: dict[str, Any], old_name: str | None = None,
+) -> Path | None:
     """Add ``entry`` as ``name`` or merge it into the existing one, whose other settings stay.
 
+    An entry called ``old_name`` is removed, and its settings move to ``name`` if there is no such entry yet.
     Returns the backup copy of the old file, or None if there was no file.
     """
+    def change(document: Any) -> None:
+        servers = document.setdefault(
+            fmt.servers_key,
+            tomlkit.table(is_super_table=True) if isinstance(document, tomlkit.TOMLDocument) else {},
+        )
+        old = servers.pop(old_name, None) if old_name else None
+        if isinstance(old, dict):
+            servers.setdefault(name, old)
+        if isinstance(servers.get(name), dict):
+            servers[name].update(entry)
+        else:
+            servers[name] = entry
+
+    return _change(path, fmt, change)
+
+
+def read_list(path: Path, key: str) -> list[Any]:
+    """The list called ``key`` at the top of a JSON file, empty if there is none."""
+    data, _ = _load(path, JSON)
+    items = data.get(key, [])
+    if not isinstance(items, list):
+        raise ConfigError(f"{path} has an unexpected structure, so it was left alone")
+    return items
+
+
+def add_to_list(path: Path, key: str, items: list[Any]) -> Path | None:
+    """Add the ``items`` that the list does not have yet. Returns the backup copy, as ``write_server`` does."""
+    present = read_list(path, key)
+    new = [item for item in items if item not in present]
+    if not new:
+        return None
+    return _change(path, JSON, lambda document: document.setdefault(key, []).extend(new))
+
+
+def _change(path: Path, fmt: Format, change: Callable[[Any], None]) -> Path | None:
+    """Apply ``change`` to the file, unless that would alter anything else in it."""
     path = path.resolve()  # follow a symlink: replacing the link itself would cut it off from its target
     data, crlf = _load(path, fmt)
     # A copy as plain values, with the same change made, to compare the new text with.
     expected = json.loads(json.dumps(_plain(data), default=str))
 
     for document in (data, expected):
-        servers = document.setdefault(
-            fmt.servers_key, tomlkit.table(is_super_table=True) if document is data and fmt is TOML else {},
-        )
-        if isinstance(servers.get(name), dict):
-            servers[name].update(entry)
-        else:
-            servers[name] = entry
+        change(document)
 
     text = fmt.dump(data)
     # Layout-preserving editing has corner cases. Better to refuse than to damage somebody's settings.

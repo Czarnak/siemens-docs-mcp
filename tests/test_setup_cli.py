@@ -6,6 +6,8 @@ import pytest
 
 from siemens_docs_mcp import setup_cli
 from siemens_docs_mcp.agents import AGENTS, Computer
+from siemens_docs_mcp.bundled import PluginCopy
+from siemens_docs_mcp.config_files import ConfigError
 from siemens_docs_mcp.launch import LaunchError
 
 PROGRAM = Path("/tools/siemens-docs-mcp")
@@ -175,3 +177,88 @@ def test_failed_install(session, monkeypatch):
     monkeypatch.setattr(setup_cli, "install_permanently", fail)
     assert session.run() == 1
     assert "no uv here" in session.err
+
+
+TURN_OFF = "Turn that copy off there, so that only the installed one runs?"
+
+
+@pytest.fixture
+def plugin(session, monkeypatch):
+    """A plugin that brings its own copy to Copilot. Records whether it was turned off."""
+    class Plugin:
+        on, fails, unreadable = True, False, False
+
+        def turn_off(self):
+            if self.fails:
+                raise ConfigError("no permission")
+            self.on = False
+
+    state = Plugin()
+
+    def find_copy(agent, _):
+        if agent.key != "copilot":
+            return None
+        if state.unreadable:
+            raise ConfigError("unexpected answer")
+        return PluginCopy("some-plugin", state.on, True, "the target", "do this", state.turn_off)
+
+    monkeypatch.setattr(setup_cli, "find_copy", find_copy)
+    return state
+
+
+def copilot_entries(session):
+    path = session.home / ".copilot" / "mcp-config.json"
+    return set(json.loads(path.read_text(encoding="utf-8"))["mcpServers"]) if path.exists() else set()
+
+
+@pytest.mark.parametrize("options", [[], ["--yes"], ["--agent", "copilot", "--yes"]], ids=" ".join)
+def test_plugin_copy_is_turned_off(session, plugin, options):
+    assert session.run(*options) == 0
+    assert session.questions[1:] == ([] if options else [TURN_OFF, "Continue?"])
+    assert not plugin.on
+    assert copilot_entries(session) == {"siemens-docs-local"}
+    assert "To turn it on again, do this" in session.out
+
+
+def test_plugin_copy_second_run(session, plugin):
+    session.run()
+    session.questions.clear()
+    session.run()
+    assert session.questions == [["Codex  (already set up)", "GitHub Copilot (VS Code, Copilot CLI)  (already set up)"]]
+    assert "nothing was changed" in session.out
+
+
+def test_plugin_copy_that_came_later_is_offered_again(session, plugin):
+    session.run()
+    plugin.on = True
+    session.run()
+    assert not plugin.on
+
+
+@pytest.mark.parametrize(("answer", "added"), [(False, {"codex"}), (None, set())], ids=["no", "ctrl-c"])
+def test_plugin_copy_is_kept(session, plugin, monkeypatch, answer, added):
+    monkeypatch.setattr(setup_cli.questionary, "confirm",
+                        lambda message, **_: Answer(answer if message == TURN_OFF else True))
+    assert session.run() == 0
+    assert plugin.on
+    assert session.added() == added
+    assert copilot_entries(session) == set()
+
+
+def test_plugin_copy_stays_on_if_the_server_was_not_added(session, plugin):
+    (session.home / ".copilot" / "mcp-config.json").write_text("broken", encoding="utf-8")
+    assert session.run("--yes") == 1
+    assert plugin.on
+
+
+def test_plugin_copy_that_cannot_be_turned_off(session, plugin):
+    plugin.fails = True
+    assert session.run() == 1
+    assert "still on: no permission" in session.out
+
+
+def test_plugin_that_cannot_be_checked_gives_a_hint(session, plugin):
+    plugin.unreadable = True
+    assert session.run() == 0
+    assert "If you use the totally-integrated-claude plugin in GitHub Copilot" in session.out
+    assert copilot_entries(session) == {"siemens-docs"}
