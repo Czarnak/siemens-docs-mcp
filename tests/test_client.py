@@ -161,7 +161,7 @@ def test_server_trouble_is_not_reported_as_missing_documentation(call, response)
     client, _ = make(lambda r: httpx.Response(200) if r.url.path == SESSION else response)
     with pytest.raises(FluidtopicsError, match=NOT_MISSING) as e:
         call(client)
-    assert "docs.example.com" in str(e.value)
+    assert str(e.value).startswith("docs.example.com cannot be used right now")
 
 
 def test_missing_page_is_not_reported_as_server_trouble():
