@@ -9,6 +9,7 @@ import subprocess
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any, NamedTuple, Protocol
 
 from siemens_docs_mcp.config_files import (
@@ -23,6 +24,7 @@ from siemens_docs_mcp.config_files import (
 SERVER_NAME = "siemens-docs"
 # For agents where a plugin that brings the server along would replace an entry called SERVER_NAME.
 NAME_BESIDE_PLUGIN = "siemens-docs-local"
+NO_SETTINGS: Mapping[str, str] = MappingProxyType({})  # read-only, so that it is safe as a default argument
 
 
 class Computer(NamedTuple):
@@ -75,8 +77,11 @@ class Agent(Protocol):
     def current(self, computer: Computer) -> dict[str, Any] | None:
         """The agent's present entry for the server. Raises ConfigError."""
 
-    def add(self, computer: Computer, command: str) -> Path | None:
-        """Add or update the entry. Returns the backup copy, if one was made. Raises ConfigError."""
+    def add(self, computer: Computer, command: str, settings: Mapping[str, str] = NO_SETTINGS) -> Path | None:
+        """Add or update the entry. ``settings`` are added to the environment variables that it has already.
+
+        Returns the backup copy, if one was made. Raises ConfigError.
+        """
 
 
 @dataclass(frozen=True)
@@ -106,12 +111,15 @@ class FileAgent:
     def current(self, computer: Computer) -> dict[str, Any] | None:
         return read_server(self.config(computer), self.fmt, self.server_name)
 
-    def add(self, computer: Computer, command: str) -> Path | None:
+    def add(self, computer: Computer, command: str, settings: Mapping[str, str] = NO_SETTINGS) -> Path | None:
         config = self.config(computer)
         old_name = SERVER_NAME if self.server_name != SERVER_NAME else None
-        entry = {"command": command, "args": []}  # args too: an entry that used uvx has some, which must go
-        if self.current(computer) is None and not (old_name and read_server(config, self.fmt, old_name)):
+        entry: dict[str, Any] = {"command": command, "args": []}  # args too: an entry that used uvx has some
+        old = self.current(computer) or (read_server(config, self.fmt, old_name) if old_name else None)
+        if old is None:
             entry = {**self.extra, **entry}
+        if settings:
+            entry["env"] = {**((old or {}).get("env") or {}), **settings}
         return write_server(config, self.fmt, self.server_name, entry, old_name)
 
 
@@ -140,9 +148,9 @@ class ClaudeCode:
         settings = [part for key, value in env.items() for part in ("-e", f"{key}={value}")]
         return ["mcp", "add", SERVER_NAME, "--scope", "user", *settings, "--", command]
 
-    def add(self, computer: Computer, command: str) -> Path | None:
+    def add(self, computer: Computer, command: str, settings: Mapping[str, str] = NO_SETTINGS) -> Path | None:
         old = self.current(computer)
-        env = (old or {}).get("env") or {}
+        env = {**((old or {}).get("env") or {}), **settings}
         by_hand = subprocess.list2cmdline(["claude", *self._add_arguments(command, env)])
         claude = computer.which("claude")
         if not claude:

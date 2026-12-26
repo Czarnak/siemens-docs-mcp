@@ -1,6 +1,7 @@
 """The texts an agent sees before its first call: server instructions and tool definitions."""
 import json
 import re
+from dataclasses import replace
 
 import pytest
 from mcp import Client
@@ -11,6 +12,7 @@ from siemens_docs_mcp.server import DEFAULT_HOSTS, Settings, build_server
 # instructions, the tool definitions alone were 7293 characters (measured 2026-12-25).
 MAX_TOOL_CHARS = 6000  # raised from 5400 for a fifth tool, read_datasheet
 MAX_TOTAL_CHARS = 7900  # raised from 7293 for the same reason
+MAX_ADVISORIES_CHARS = 1200  # check_advisories, for those who turn it on
 # Our own budget. Claude Code cuts server instructions at 4096 characters by default, so this leaves
 # room for extra hosts.
 MAX_INSTRUCTIONS_CHARS = 2048
@@ -45,8 +47,10 @@ async def test_instructions_name_configured_hosts_and_locale(catalog, settings):
 
 
 @pytest.mark.anyio
-async def test_instructions_only_name_real_tools_and_parameters(catalog, settings):
+@pytest.mark.parametrize("advisories", [False, True])
+async def test_instructions_only_name_real_tools_and_parameters(catalog, settings, advisories):
     """Renaming a parameter must not leave the guidance pointing at the old name."""
+    settings = replace(settings, advisories=advisories)
     instructions, tools = await _texts(catalog, settings)
     known = set(tools).union(*(t.input_schema["properties"] for t in tools.values()))
     named = set(re.findall(r"`(\w+)`", instructions))
@@ -71,3 +75,14 @@ async def test_guidance_size_budget(catalog):
     assert len(instructions) <= MAX_INSTRUCTIONS_CHARS
     assert definitions <= MAX_TOOL_CHARS
     assert definitions + len(instructions) < MAX_TOTAL_CHARS
+
+
+@pytest.mark.anyio
+async def test_optional_tool_costs_nothing_while_it_is_off(catalog):
+    off = Settings(DEFAULT_HOSTS, "en-US", 0.0)
+    instructions, tools = await _texts(catalog, off)
+    assert "check_advisories" not in tools
+    assert "advisories" not in instructions
+    more_instructions, more_tools = await _texts(catalog, replace(off, advisories=True))
+    assert _definition_chars(more_tools["check_advisories"]) <= MAX_ADVISORIES_CHARS
+    assert len(more_instructions) <= MAX_INSTRUCTIONS_CHARS + 250

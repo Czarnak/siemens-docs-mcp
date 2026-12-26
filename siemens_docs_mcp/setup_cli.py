@@ -5,10 +5,12 @@ import argparse
 import json
 import os
 import sys
+from collections.abc import Mapping
 from pathlib import Path
 
 import questionary
 
+from siemens_docs_mcp.advisories import SETTING as ADVISORIES_SETTING
 from siemens_docs_mcp.agents import AGENTS, SERVER_NAME, Agent, Computer
 from siemens_docs_mcp.bundled import HELP_URL, PluginCopy, find_copy, name_for
 from siemens_docs_mcp.config_files import ConfigError
@@ -19,6 +21,8 @@ from siemens_docs_mcp.launch import (
     install_permanently,
     is_temporary,
 )
+
+ADVISORIES_ON = {ADVISORIES_SETTING: "on"}
 
 
 def _parse_args(argv: list[str] | None) -> argparse.Namespace:
@@ -34,6 +38,8 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument("-y", "--yes", action="store_true",
                         help="do not ask anything; without --agent, set up every agent that was found. "
                              "A copy of the server that a plugin brings along is turned off")
+    parser.add_argument("--advisories", action="store_true",
+                        help="also turn on the security advisory check, without asking about it")
     return parser.parse_args(argv)
 
 
@@ -41,8 +47,9 @@ def _can_ask() -> bool:
     return sys.stdin.isatty() and sys.stdout.isatty()
 
 
-def _print_config(command: Path) -> None:
-    print(json.dumps({"mcpServers": {SERVER_NAME: {"command": str(command), "args": []}}}, indent=2, ensure_ascii=False))
+def _print_config(command: Path, settings: Mapping[str, str]) -> None:
+    entry = {"command": str(command), "args": [], **({"env": dict(settings)} if settings else {})}
+    print(json.dumps({"mcpServers": {SERVER_NAME: entry}}, indent=2, ensure_ascii=False))
 
 
 def _server_path(yes: bool) -> Path | None:
@@ -106,12 +113,31 @@ def _ask_to_turn_off(agents: list[Agent], copies: dict[str, PluginCopy]) -> bool
     return questionary.confirm("Turn that copy off there, so that only the installed one runs?").ask()
 
 
-def _add_all(agents: list[Agent], computer: Computer, command: Path, turn_off: dict[str, PluginCopy]) -> bool:
+def _has_advisories(agent: Agent, computer: Computer) -> bool:
+    try:
+        entry = agent.current(computer) or {}
+    except ConfigError:  # adding the server will fail too, and say why
+        return False
+    return ADVISORIES_SETTING in (entry.get("env") or {})
+
+
+def _ask_for_advisories(agents: list[Agent], computer: Computer) -> bool | None:
+    """Whether to turn the security advisory check on. None if the user cancels."""
+    if all(_has_advisories(agent, computer) for agent in agents):  # on or off, the choice was made before
+        return False
+    return questionary.confirm(
+        "Add a check for Siemens security advisories? Its first use downloads about 32 MB.", default=False,
+    ).ask()
+
+
+def _add_all(
+    agents: list[Agent], computer: Computer, command: Path, settings: Mapping[str, str], turn_off: dict[str, PluginCopy],
+) -> bool:
     """Set up every agent, also after one has failed. Returns whether all of them worked."""
     ok = True
     for agent in agents:
         try:
-            backup = agent.add(computer, str(command))
+            backup = agent.add(computer, str(command), settings)
         except ConfigError as exc:
             ok = False
             print(f"  {agent.name}: NOT added, {exc}")
@@ -145,7 +171,8 @@ def _keep_copies(chosen: list[Agent], copies: dict[str, PluginCopy]) -> list[Age
     return kept
 
 
-def _guide(args: argparse.Namespace, computer: Computer, command: Path) -> int:
+def _guide(args: argparse.Namespace, computer: Computer, command: Path, settings: dict[str, str]) -> int:
+    """``settings`` also receives what the user turns on here."""
     print("Step 1 of 3: Looking for agents on this computer")
     found = [agent for agent in AGENTS if agent.is_installed(computer)]
     missing = [agent for agent in AGENTS if agent not in found]
@@ -177,6 +204,14 @@ def _guide(args: argparse.Namespace, computer: Computer, command: Path) -> int:
         if not chosen:
             return 0
 
+    if not settings and not args.yes:
+        answer = _ask_for_advisories(chosen, computer)
+        if answer is None:
+            print("  Nothing was changed.")
+            return 0
+        if answer:
+            settings.update(ADVISORIES_ON)
+
     print("\nStep 3 of 3: Adding the server. This will be changed:")
     for agent in chosen:
         print(f"  {agent.name}: {agent.target(computer)}")
@@ -185,7 +220,7 @@ def _guide(args: argparse.Namespace, computer: Computer, command: Path) -> int:
     if not args.yes and not questionary.confirm("Continue?").ask():
         print("  Nothing was changed.")
         return 0
-    ok = _add_all(chosen, computer, command, turn_off)
+    ok = _add_all(chosen, computer, command, settings, turn_off)
     names = [agent.name for agent in chosen if agent.key in {other.key for other in unchecked}]
     if names:
         print(f"\nIf you use the totally-integrated-claude plugin in {', '.join(names)}, "
@@ -215,13 +250,14 @@ def main(argv: list[str] | None = None) -> int:
     if command is None:
         print(f"Nothing was changed. To install it later, run: {INSTALL_COMMAND}")
         return 0
+    settings = dict(ADVISORIES_ON) if args.advisories else {}
     if args.print_only:
-        _print_config(command)
+        _print_config(command, settings)
         return 0
 
-    status = _guide(args, Computer(sys.platform, Path.home(), os.environ), command)
+    status = _guide(args, Computer(sys.platform, Path.home(), os.environ), command, settings)
     print("\nUsing another agent? Paste this into its MCP config:")
-    _print_config(command)
+    _print_config(command, settings)
     return status
 
 

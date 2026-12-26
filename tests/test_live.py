@@ -8,6 +8,8 @@ from pathlib import Path
 import pytest
 
 from siemens_docs_mcp import tools
+from siemens_docs_mcp.advisories import AdvisoryClient
+from siemens_docs_mcp.advisory_index import AdvisoryIndex
 from siemens_docs_mcp.catalog import Catalog, Resolved
 from siemens_docs_mcp.client import FluidtopicsClient
 from siemens_docs_mcp.datasheets import DatasheetClient
@@ -312,3 +314,15 @@ def test_datasheet(number, expected):
     with DatasheetClient() as client:
         assert expected in tools.read_datasheet(client, number)
         assert number in tools.read_datasheet(client, number.rsplit("-", 1)[0])  # partial number lists articles
+
+
+@pytest.mark.live
+def test_security_advisories(tmp_path):
+    """Downloads every advisory (about 32 MB)."""
+    index = AdvisoryIndex(AdvisoryClient(), tmp_path)
+    snapshot = index.get()
+    assert len(snapshot.advisories) > 800
+    assert not snapshot.missing
+    text = tools.check_advisories(index, DatasheetClient(), [("6ES7515-2AM02-0AB0", "2.9.7")])
+    assert "SSA-452276" in text  # names the article number, fixed in 2.9.9
+    assert "SSA-232418" in text  # names only the CPU family, no fix planned
