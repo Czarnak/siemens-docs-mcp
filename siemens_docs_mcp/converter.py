@@ -316,6 +316,9 @@ def _render_list(tag: Tag, level: int, opts: _Options) -> str:
                 nested.append(_render_list(child, level + 1, opts))
             elif child_name == "table" and "safety" in set(child.get("class", [])):
                 nested.append(_render_safety_table(child))
+            elif child_name in {"pre", "table", "div"}:
+                # Code, tables and wrapped paragraphs keep their own block rendering.
+                texts.extend(b.text for b in _render_block(child, opts))
             else:
                 text = _clean_text("".join(_inline_to_md(c, opts) for c in child.children))
                 if text:

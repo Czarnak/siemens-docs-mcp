@@ -54,6 +54,23 @@ def test_list_item_keeps_inline_markup() -> None:
     assert "- First para\n\n  Second **para**" in md, md
 
 
+def test_list_item_keeps_code_and_tables() -> None:
+    html = (
+        "<ol><li><p>Enter:</p><pre>IF a THEN\n  b := 1;\nEND_IF;</pre></li>"
+        '<li><p>Or:</p><table class="table_sourcecode"><tr><td>'
+        '<p class="p_table_l_code">a := 1;</p><p class="p_table_l_code">b := 2;</p>'
+        "</td></tr></table></li>"
+        "<li><p>Set:</p><table><tr><th>Param</th><th>Value</th></tr>"
+        "<tr><td>PT</td><td>T#5s</td></tr></table></li>"
+        "<li><div><p>One</p><p>Two</p></div></li></ol>"
+    )
+    md = html_to_markdown(html, "T")
+    assert "1. Enter:\n\n  ```\n  IF a THEN\n    b := 1;\n  END_IF;\n  ```\n" in md, md
+    assert "2. Or:\n\n  ```\n  a := 1;\n  b := 2;\n  ```\n" in md, md
+    assert "3. Set:\n\n  | Param | Value |\n  | --- | --- |\n  | PT | T#5s |\n" in md, md
+    assert "4. One\n\n  Two" in md, md
+
+
 def test_unknown_inline_only_tag_not_dropped() -> None:
     md = html_to_markdown("<dl><dt>Term</dt><dd>Definition</dd></dl><pre>x = 1\ny = 2</pre>", "T")
     assert "Term" in md and "Definition" in md
