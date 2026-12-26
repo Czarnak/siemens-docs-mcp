@@ -12,7 +12,7 @@ import math
 import threading
 import time
 from collections.abc import Callable
-from typing import Self
+from typing import Any, Self
 
 import httpx
 
@@ -37,6 +37,16 @@ class FluidtopicsError(Exception):
     def __init__(self, status: int | None, message: str) -> None:
         super().__init__(message)
         self.status = status
+
+
+def outage_message(host: str, reason: str) -> str:
+    """For failures that say nothing about the documentation, so that an agent does not report it as missing."""
+    return (f"{host} cannot be used right now ({reason}). This is a problem with Siemens' server or the connection "
+            "to it. It does not mean that the information does not exist. Try again later.")
+
+
+def _is_outage(status: int) -> bool:
+    return status == 429 or status >= 500
 
 
 def backoff_seconds(resp: httpx.Response) -> float:
@@ -103,14 +113,25 @@ class FluidtopicsClient:
         try:
             return self._http.request(method, f"{self._base}{path}", **kw)
         except httpx.HTTPError as exc:
-            raise FluidtopicsError(None, f"network error contacting {self._host}: {exc}") from exc
+            raise FluidtopicsError(None, outage_message(self._host, f"network error: {exc}")) from exc
+
+    def _status_error(self, method: str, path: str, status: int) -> FluidtopicsError:
+        reason = f"{method} {path} -> HTTP {status}"
+        return FluidtopicsError(status, outage_message(self._host, reason) if _is_outage(status) else reason)
+
+    def _json(self, resp: httpx.Response) -> Any:
+        """The parsed answer. A server under maintenance can send a web page with status 200 instead."""
+        try:
+            return resp.json()
+        except ValueError as exc:
+            raise FluidtopicsError(None, outage_message(self._host, "the answer is not JSON")) from exc
 
     def _ensure_session(self) -> None:
         if self._session_established:
             return
         resp = self._send("GET", _SESSION_PATH)
         if not resp.is_success:
-            raise FluidtopicsError(resp.status_code, f"GET {_SESSION_PATH} -> HTTP {resp.status_code}")
+            raise self._status_error("GET", _SESSION_PATH, resp.status_code)
         self._session_established = True
 
     def _request(self, method: str, path: str, **kw: object) -> httpx.Response:
@@ -120,11 +141,11 @@ class FluidtopicsClient:
             self._session_established = False
             self._ensure_session()
             resp = self._send(method, path, **kw)
-        elif resp.status_code == 429 or resp.status_code >= 500:
+        elif _is_outage(resp.status_code):
             self._sleep(backoff_seconds(resp))
             resp = self._send(method, path, **kw)
         if not resp.is_success:
-            raise FluidtopicsError(resp.status_code, f"{method} {path} -> HTTP {resp.status_code}")
+            raise self._status_error(method, path, resp.status_code)
         return resp
 
     # ------------------------------------------------------------------
@@ -133,11 +154,14 @@ class FluidtopicsClient:
 
     def list_maps(self) -> list[dict]:
         """Return all maps (publications) hosted on this server."""
-        return self._request("GET", "/api/khub/maps", timeout=_MAPS_TIMEOUT).json()
+        maps = self._json(self._request("GET", "/api/khub/maps", timeout=_MAPS_TIMEOUT))
+        if not maps:  # a documentation host always has publications
+            raise FluidtopicsError(None, outage_message(self._host, "its list of publications is empty"))
+        return maps
 
     def get_pages(self, map_id: str) -> dict:
         """Return the complete TOC tree (``paginatedToc``) for a map."""
-        return self._request("GET", f"/api/khub/maps/{map_id}/pages").json()
+        return self._json(self._request("GET", f"/api/khub/maps/{map_id}/pages"))
 
     def get_content(self, map_id: str, content_id: str) -> str:
         """Return raw HTML content for a single topic."""
@@ -168,7 +192,10 @@ class FluidtopicsClient:
         }
         if filters:
             body["filters"] = filters
-        return self._request("POST", "/api/khub/clustered-search", json=body).json()
+        data = self._json(self._request("POST", "/api/khub/clustered-search", json=body))
+        if not isinstance(data, dict) or "results" not in data:  # without hits, "results" is an empty list
+            raise FluidtopicsError(None, outage_message(self._host, "the search answer has no result list"))
+        return data
 
     # ------------------------------------------------------------------
     # Context manager
