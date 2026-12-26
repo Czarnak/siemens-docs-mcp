@@ -216,6 +216,9 @@ their datasheet only as a PDF. The tool then returns the text of the PDF, so che
 linked file. Manuals for S7-1200, S7-1500, ET 200 and other SIMATIC devices are in the documentation: search for the article number
 in double quotes.
 
+If Siemens' servers have a fault, the tools say so instead of reporting that something does not exist. When a product
+comes back without data, `read_datasheet` also asks for a product that is known to have some, to tell the two apart.
+
 Environment variables:
 
 | Variable                     | Default  | Meaning                                                          |

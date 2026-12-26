@@ -43,6 +43,7 @@ class FakeSiemens:
 
     def __init__(self):
         self.sheet: dict | None = make_sheet()
+        self.known_sheet: dict | None = None  # for the known product only, instead of ``sheet``
         self.articles: list[dict] = []
         self.pdf = httpx.Response(200, content=b"not a pdf")
         self.requests: list[httpx.Request] = []
@@ -54,6 +55,8 @@ class FakeSiemens:
         if request.url.path == "/tools/siemens_search":
             return httpx.Response(200, json={"success": True, "data": {
                 "articles": self.articles, "total_results": {"articles": len(self.articles) * 5}}})
+        if self.known_sheet and json.loads(request.content)["articleNumber"] == "6ES7131-6BF01-0BA0":
+            return httpx.Response(200, json={"success": True, "data": self.known_sheet})
         if self.sheet is None:
             return httpx.Response(422, json={"success": False, "message": "Error"})
         return httpx.Response(200, json={"success": True, "data": self.sheet})
@@ -158,9 +161,22 @@ def test_ordering_options_are_not_silently_ignored(client, siemens):
 
 
 def test_catalog_entry_without_datasheet(client, siemens):
-    siemens.sheet = make_sheet(**PDF_ONLY, datasheetPdfUrl=None)
+    siemens.sheet, siemens.known_sheet = make_sheet(**PDF_ONLY, datasheetPdfUrl=None), make_sheet()
     out = tools.read_datasheet(client, "7MF0340-1GL01-5AF2")
-    assert "https://sieportal.siemens.com/x" in out and "no technical data" in out
+    assert "https://sieportal.siemens.com/x" in out and "no technical data" in out and "data for other products" in out
+
+
+def test_outage_is_not_reported_as_missing_data(client, siemens):
+    """During a fault, Siemens answers for every product as if it had no datasheet (seen on 2026-12-26)."""
+    siemens.sheet = make_sheet(**PDF_ONLY, datasheetPdfUrl=None, articleNumber="7MF0340-1GL01-5AF2")
+    with pytest.raises(DatasheetError, match="seems to be down.*unknown whether") as e:
+        tools.read_datasheet(client, "7MF0340-1GL01-5AF2")
+    assert "7MF0340-1GL01-5AF2" in str(e.value) and "https://sieportal.siemens.com/x" in str(e.value)
+
+
+def test_products_with_data_need_no_second_request(client, siemens):
+    tools.read_datasheet(client, "6ES7131-6BF01-0BA0")
+    assert len(siemens.requests) == 1
 
 
 @pytest.mark.parametrize("pdf", [httpx.Response(404), httpx.Response(200, content=b"not a pdf")])
@@ -196,7 +212,7 @@ def test_busy_server_is_asked_again():
 @pytest.mark.parametrize("response", [httpx.Response(503), httpx.Response(200, text="<html>"), httpx.Response(200, json=[])])
 def test_server_trouble_is_a_clear_error(response):
     client = DatasheetClient(transport=httpx.MockTransport(lambda r: response), sleep=lambda s: None)
-    with pytest.raises(DatasheetError, match="Siemens product server"):
+    with pytest.raises(DatasheetError, match="Siemens product server cannot be used right now"):
         client.get("6ES7131-6BF01-0BA0")
 
 

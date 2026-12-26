@@ -486,7 +486,7 @@ def _load_batch(
         try:
             host = catalog.host_of(url)
             if host in unreachable:  # every further page would wait for the same timeout
-                results.append(f"skipped after a network error on {host}; try again")
+                results.append(f"skipped because {host} cannot be used right now; try again later")
                 continue
             try:
                 results.append(_load_view(catalog, url, section, mode, reference_format))
@@ -641,11 +641,19 @@ def _article_number(product: str) -> str | None:
 
 def _pdf_datasheet(client: DatasheetClient, sheet: Datasheet, section: str | None) -> str:
     if sheet.pdf_url is None:
-        return "Siemens publishes no technical data for this product, only the catalog entry above. Do not guess values."
+        if not client.is_serving_data():
+            raise DatasheetError(
+                f"Siemens' datasheet service seems to be down: it returned nothing for {sheet.article_number}, and "
+                "nothing for a product that is known to have data. So it is unknown whether this product has a "
+                f"datasheet. Try again later, and do not guess values. Product page: {sheet.product_url}"
+            )
+        return ("Siemens has no technical data for this product, only the catalog entry above. Its datasheet service "
+                "returns data for other products, so this does not look like an outage. Do not guess values.")
     try:
         text = pdf_text(client.get_pdf(sheet.pdf_url))
     except (DatasheetError, ValueError) as exc:
-        return f"Siemens publishes this datasheet only as a PDF, and it could not be read: {exc}. Do not guess values."
+        return (f"Siemens publishes this datasheet only as a PDF, and it could not be read: {str(exc).rstrip('.')}. "
+                "Do not guess values.")
     whole = "`section` does not apply to PDFs, so this is all of it; " if section else ""
     return f"[text of the PDF datasheet; {whole}check important values against the PDF]\n\n{text}"
 

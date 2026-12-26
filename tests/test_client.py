@@ -39,7 +39,7 @@ def test_throttle_spaces_requests():
 
 def test_host_and_https():
     seen = []
-    client, _ = make(lambda r: seen.append(str(r.url)) or httpx.Response(200, json=[]))
+    client, _ = make(lambda r: seen.append(str(r.url)) or httpx.Response(200, json=[{"id": "m"}]))
     assert client.host == "docs.example.com"
     client.list_maps()
     assert seen[-1] == "https://docs.example.com/api/khub/maps"
@@ -51,7 +51,7 @@ def test_search_body_shape():
     def handler(r):
         if r.url.path.endswith("clustered-search"):
             bodies.append(json.loads(r.content))
-        return httpx.Response(200, json={})
+        return httpx.Response(200, json={"results": []})
 
     client, _ = make(handler)
     client.search("q", "en-US")
@@ -147,3 +147,30 @@ def test_non_transport_http_error_wrapped():
         client.list_maps()
     assert e.value.status is None
     assert "docs.example.com" in str(e.value)
+
+
+NOT_MISSING = "does not mean that the information does not exist"
+
+
+@pytest.mark.parametrize("response", [
+    httpx.Response(503), httpx.Response(429), httpx.Response(200, text="<html>Maintenance</html>"),
+    httpx.Response(200, json=[]), httpx.Response(200, json={}),
+], ids=["503", "429", "web page", "empty list", "empty object"])
+@pytest.mark.parametrize("call", [lambda c: c.list_maps(), lambda c: c.search("q", "en-US")], ids=["maps", "search"])
+def test_server_trouble_is_not_reported_as_missing_documentation(call, response):
+    client, _ = make(lambda r: httpx.Response(200) if r.url.path == SESSION else response)
+    with pytest.raises(FluidtopicsError, match=NOT_MISSING) as e:
+        call(client)
+    assert "docs.example.com" in str(e.value)
+
+
+def test_missing_page_is_not_reported_as_server_trouble():
+    client, _ = make(lambda r: httpx.Response(200 if r.url.path == SESSION else 404))
+    with pytest.raises(FluidtopicsError, match="HTTP 404") as e:
+        client.get_pages("m")
+    assert NOT_MISSING not in str(e.value)
+
+
+def test_search_without_hits_is_a_normal_answer():
+    client, _ = make(lambda r: httpx.Response(200, json={"results": []}))
+    assert client.search("q", "en-US") == {"results": []}

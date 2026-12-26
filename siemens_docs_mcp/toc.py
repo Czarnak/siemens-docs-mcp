@@ -54,7 +54,8 @@ def parse_toc(pages_response: dict) -> TocPage:
     paginated = pages_response.get("paginatedToc", [])
     if not paginated:
         raise ValueError(
-            "Unexpected /pages response — 'paginatedToc' is missing or empty.\n"
+            "Siemens returned no table of contents for this publication, which can be a temporary fault. Try again "
+            "later. ('paginatedToc' is missing or empty.)\n"
             f"Keys present: {list(pages_response.keys())}"
         )
     if len(paginated) > 1:

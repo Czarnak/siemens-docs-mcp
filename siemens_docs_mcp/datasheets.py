@@ -15,7 +15,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from siemens_docs_mcp.client import backoff_seconds
+from siemens_docs_mcp.client import backoff_seconds, outage_message
 
 log = logging.getLogger(__name__)
 
@@ -23,6 +23,9 @@ _BASE = "https://mcp.siemens.com/tools/"
 _HEADERS = {"User-Agent": "siemens-docs-mcp/0.1"}
 _TIMEOUT = 40.0  # the server itself gives up after 27 s
 _PDF_TIMEOUT = 60.0  # Siemens generates the PDF on request; about 10 s is normal
+
+# A common input module whose datasheet has values, to tell a fault from a product without data.
+_KNOWN_PRODUCT = "6ES7131-6BF01-0BA0"
 
 LANGUAGES = frozenset({"en", "de", "fr", "es", "it", "zh", "ja", "ru"})
 
@@ -93,7 +96,8 @@ class DatasheetClient:
                 self._sleep(backoff_seconds(resp))
                 resp = self._http.request(method, url, **kw)
         except httpx.HTTPError as exc:
-            raise DatasheetError(f"network error contacting {urlsplit(url).hostname}: {exc}") from exc
+            host = urlsplit(url).hostname or url
+            raise DatasheetError(outage_message(host, f"network error: {exc}")) from exc
         return resp
 
     def _call(self, tool: str, arguments: dict) -> dict:
@@ -101,11 +105,11 @@ class DatasheetClient:
         if resp.status_code == 422:  # the server understood the request, but has nothing for it
             raise ProductNotFound(f"Siemens has no datasheet or catalog entry for {arguments}.")
         if not resp.is_success:
-            raise DatasheetError(f"The Siemens product server answered HTTP {resp.status_code}. Try again later.")
+            raise DatasheetError(outage_message("The Siemens product server", f"HTTP {resp.status_code}"))
         try:
             return resp.json()["data"]
         except (ValueError, KeyError, TypeError) as exc:
-            raise DatasheetError("The Siemens product server sent an answer in an unknown format.") from exc
+            raise DatasheetError(outage_message("The Siemens product server", "unknown answer format")) from exc
 
     def get(self, article_number: str, language: str = "en", section: str | None = None) -> Datasheet:
         """The datasheet of one article; ``section`` keeps sections whose name contains this text."""
@@ -131,6 +135,16 @@ class DatasheetClient:
             ordering_options=tuple(data.get("orderingOptions") or ()),
         )
 
+    def is_serving_data(self) -> bool:
+        """Whether a product that certainly has data gets some.
+
+        When Siemens' datasheet service fails, every product looks exactly like one without a datasheet.
+        """
+        try:
+            return bool(self.get(_KNOWN_PRODUCT).section_names)
+        except DatasheetError:
+            return False
+
     def search(self, query: str, limit: int = 10) -> tuple[list[Article], int]:
         """Articles matching a description or part of an article number, and how many there are in total."""
         data = self._call("siemens_search", {"query": query, "scope": "articles", "maxResults": limit})
@@ -144,7 +158,7 @@ class DatasheetClient:
             raise DatasheetError(f"not a Siemens link: {url}")
         resp = self._send("GET", url, timeout=_PDF_TIMEOUT)
         if not resp.is_success:
-            raise DatasheetError(f"Siemens answered HTTP {resp.status_code}")
+            raise DatasheetError(f"{parts.hostname} answered HTTP {resp.status_code}")
         return resp.content
 
     def __enter__(self) -> Self:
