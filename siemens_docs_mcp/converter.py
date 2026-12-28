@@ -114,6 +114,10 @@ def _normalize_code(code: str) -> str:
 # Inline rendering
 # ---------------------------------------------------------------------------
 
+# Block tags whose text runs into its neighbours when a table cell is flattened.
+_CELL_BLOCK_TAGS = {"p", "div", "li"}
+
+
 def _inline_to_md(node: Tag | NavigableString, opts: _Options, *, table_cell: bool = False) -> str:
     """Recursively render an inline node to Markdown text."""
     if isinstance(node, NavigableString):
@@ -153,6 +157,9 @@ def _inline_to_md(node: Tag | NavigableString, opts: _Options, *, table_cell: bo
     if name == "code":
         inner = _clean_text(content)
         return f"`{inner}`" if inner else ""
+    if table_cell and name in _CELL_BLOCK_TAGS:
+        # A cell holds one line: keep paragraphs and list items apart with a space.
+        return f" {content} "
     return content
 
 

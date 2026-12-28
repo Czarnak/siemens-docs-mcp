@@ -182,6 +182,22 @@ def test_regular_table_preserves_literal_backslash_before_pipe() -> None:
     ]
 
 
+def test_regular_table_separates_paragraphs_and_items_in_a_cell() -> None:
+    html = (
+        "<table><tr><th>Parameter</th><th>Description</th></tr>"
+        "<tr><td>IN</td><td><p>Start input.</p><p>Default: <b>FALSE</b></p></td></tr>"
+        "<tr><td>PT</td><td><ul><li>T#0s</li><li>T#5s</li></ul></td></tr>"
+        "<tr><td>Q</td><td><div>Output</div><div>BOOL</div></td></tr></table>"
+    )
+    assert html_to_markdown(html, "T").splitlines()[2:] == [
+        "| Parameter | Description |",
+        "| --- | --- |",
+        "| IN | Start input. Default: **FALSE** |",
+        "| PT | T#0s T#5s |",
+        "| Q | Output BOOL |",
+    ]
+
+
 def test_regular_table_repeats_rowspan_in_covered_rows() -> None:
     html = (
         "<table><tr><th>P</th><th>Type</th><th>Desc</th></tr>"
