@@ -169,6 +169,27 @@ def test_ordered_list_item_content_lines_up_with_its_text() -> None:
     ) in md, md
 
 
+def test_ordered_list_indent_grows_at_ten() -> None:
+    html = (
+        "<ol>" + "<li>Step</li>" * 8
+        + "<li>Open<ul><li>Project</li></ul></li>"
+        "<li><p>Compile</p><p>Check output</p>"
+        "<ul><li>Errors<ol><li>Details</li></ol></li></ul></li>"
+        "<li>Save</li></ol>"
+    )
+    md = html_to_markdown(html, "T")
+    assert md.endswith(
+        "9. Open\n"
+        "   - Project\n"
+        "10. Compile\n"
+        "\n"
+        "    Check output\n"
+        "    - Errors\n"
+        "      1. Details\n"
+        "11. Save\n"
+    ), md
+
+
 def test_link_hook_in_lists_and_tables() -> None:
     html = '<ul><li><a href="A">item</a></li></ul><table><tr><td><a href="A">cell</a></td></tr></table>'
     md = html_to_markdown(html, "T", link=lambda h: "tia:m/a")
