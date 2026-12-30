@@ -200,7 +200,7 @@ def _render_block(tag: Tag, opts: _Options) -> list[Block]:
 
     # --- Lists ---
     if name in {"ul", "ol"}:
-        return _block("list", _render_list(tag, 0, opts))
+        return _block("list", _render_list(tag, "", opts))
 
     # --- Tables ---
     if name == "table":
@@ -335,7 +335,7 @@ def _flush_run(run: list[str], texts: list[str]) -> None:
     run.clear()
 
 
-def _render_list(tag: Tag, level: int, opts: _Options) -> str:
+def _render_list(tag: Tag, indent: str, opts: _Options) -> str:
     ordered = tag.name.lower() == "ol"
     lines: list[str] = []
     index = 1
@@ -343,8 +343,10 @@ def _render_list(tag: Tag, level: int, opts: _Options) -> str:
     for li in tag.find_all("li", recursive=False):
         bullet = f"{index}." if ordered else "-"
         index += 1
-        prefix = "  " * level + bullet + " "
-        continuation = "  " * (level + 1)
+        prefix = indent + bullet + " "
+        # Item content lines up with the text after the marker ("- " or "1. "), or Markdown
+        # moves nested lists and further paragraphs of an ordered item out of the list.
+        continuation = " " * len(prefix)
 
         texts: list[str] = []
         nested: list[str] = []
@@ -359,7 +361,7 @@ def _render_list(tag: Tag, level: int, opts: _Options) -> str:
             _flush_run(run, texts)
             child_name = child.name.lower()
             if child_name in {"ul", "ol"}:
-                nested.append(_render_list(child, level + 1, opts))
+                nested.append(_render_list(child, continuation, opts))
             elif child_name == "table" and "safety" in set(child.get("class", [])):
                 nested.append(_render_safety_table(child))
             elif child_name in {"pre", "table", "div"}:
