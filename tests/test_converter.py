@@ -65,10 +65,10 @@ def test_list_item_keeps_code_and_tables() -> None:
         "<li><div><p>One</p><p>Two</p></div></li></ol>"
     )
     md = html_to_markdown(html, "T")
-    assert "1. Enter:\n\n  ```\n  IF a THEN\n    b := 1;\n  END_IF;\n  ```\n" in md, md
-    assert "2. Or:\n\n  ```\n  a := 1;\n  b := 2;\n  ```\n" in md, md
-    assert "3. Set:\n\n  | Param | Value |\n  | --- | --- |\n  | PT | T#5s |\n" in md, md
-    assert "4. One\n\n  Two" in md, md
+    assert "1. Enter:\n\n   ```\n   IF a THEN\n     b := 1;\n   END_IF;\n   ```\n" in md, md
+    assert "2. Or:\n\n   ```\n   a := 1;\n   b := 2;\n   ```\n" in md, md
+    assert "3. Set:\n\n   | Param | Value |\n   | --- | --- |\n   | PT | T#5s |\n" in md, md
+    assert "4. One\n\n   Two" in md, md
 
 
 @pytest.mark.parametrize(("html", "expected"), [
@@ -148,6 +148,25 @@ def test_link_hook_and_images_off() -> None:
 def test_image_inside_link_keeps_alt_as_label() -> None:
     md = html_to_markdown('<p><a href="A"><img alt="Wiring" src="w.png"></a></p>', "T", images=False)
     assert "[Wiring](A)" in md and "w.png" not in md
+
+
+def test_ordered_list_item_content_lines_up_with_its_text() -> None:
+    # Under "1. " the item text starts in column 3; nested lists and further
+    # paragraphs indented less than that fall out of the item in Markdown.
+    html = (
+        "<ol><li>Open the project<ul><li>Online</li><li>Offline</li></ul></li>"
+        "<li><p>Compile</p><p>Check the result</p><ol><li>Errors</li></ol></li></ol>"
+    )
+    md = html_to_markdown(html, "T")
+    assert (
+        "1. Open the project\n"
+        "   - Online\n"
+        "   - Offline\n"
+        "2. Compile\n"
+        "\n"
+        "   Check the result\n"
+        "   1. Errors"
+    ) in md, md
 
 
 def test_link_hook_in_lists_and_tables() -> None:
