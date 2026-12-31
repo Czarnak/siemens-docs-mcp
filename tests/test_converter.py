@@ -315,3 +315,15 @@ def test_fetch_soup_merges_text_split_by_removed_chrome() -> None:
             return '<table class="safety"><tr><td>Note</td><td>Stop the <button>x</button> PLC.</td></tr></table>'
 
     assert "> Stop the PLC.\n" in html_to_markdown(fetch_soup(Client(), "m", "c"), "T")
+
+
+def test_inline_markup_keeps_surrounding_spaces() -> None:
+    html = (
+        "<p><b>Note: </b>The value is kept.</p>"
+        "<p>Click<b> OK </b>to close the <i>Properties </i>dialog.</p>"
+        "<ul><li><strong>Default:</strong> <code>FALSE </code>(off)</li></ul>"
+    )
+    md = html_to_markdown(html, "T")
+    assert "**Note:** The value is kept." in md, md
+    assert "Click **OK** to close the *Properties* dialog." in md, md
+    assert "- **Default:** `FALSE` (off)" in md, md

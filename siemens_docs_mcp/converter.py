@@ -149,18 +149,29 @@ def _inline_to_md(node: Tag | NavigableString, opts: _Options, *, table_cell: bo
         label = text or href
         return f"[{label}]({href})" if href else label
     if name in {"b", "strong"}:
-        inner = _clean_text(content)
-        return f"**{inner}**" if inner else ""
+        return _wrap_inline(content, "**")
     if name in {"i", "em"}:
-        inner = _clean_text(content)
-        return f"*{inner}*" if inner else ""
+        return _wrap_inline(content, "*")
     if name == "code":
-        inner = _clean_text(content)
-        return f"`{inner}`" if inner else ""
+        return _wrap_inline(content, "`")
     if table_cell and name in _CELL_BLOCK_TAGS:
         # A cell holds one line: keep paragraphs and list items apart with a space.
         return f" {content} "
     return content
+
+
+def _wrap_inline(content: str, marker: str) -> str:
+    """Wrap inline text in ``marker``, moving its outer whitespace outside the marker.
+
+    ``<b>Note: </b>Text`` becomes ``**Note:** Text``: the space stays between the words, and
+    Markdown only closes the emphasis when the marker does not follow a space.
+    """
+    inner = _clean_text(content)
+    lead = " " if content[:1].isspace() else ""
+    trail = " " if content[-1:].isspace() else ""
+    if not inner:
+        return lead or trail
+    return f"{lead}{marker}{inner}{marker}{trail}"
 
 
 # ---------------------------------------------------------------------------
