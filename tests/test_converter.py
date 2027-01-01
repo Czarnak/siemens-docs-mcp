@@ -121,6 +121,12 @@ def test_blocks_empty_source() -> None:
     assert html_to_blocks("") == [] and html_to_blocks("  \n") == []
 
 
+def test_ordered_list_keeps_start_number() -> None:
+    md = html_to_markdown('<ol start="3"><li>Third</li><li>Fourth</li></ol><ol start="x"><li>One</li></ol>', "T")
+    assert "3. Third\n4. Fourth" in md, md
+    assert "1. One" in md, md
+
+
 def test_html_to_markdown_is_blocks_joined() -> None:
     html = _clean_html(FIX.joinpath("openness_page.html").read_text("utf-8"))
     blocks = html_to_blocks(html)
