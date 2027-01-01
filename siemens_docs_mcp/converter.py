@@ -338,6 +338,14 @@ def _render_img(tag: Tag, opts: _Options) -> str:
 _INLINE_TAGS = {"a", "b", "strong", "i", "em", "code", "span", "img", "sub", "sup", "u", "br"}
 
 
+def _list_start(tag: Tag) -> int:
+    """Number of the first item of an ``<ol>``, from its ``start`` attribute (1 when missing or invalid)."""
+    try:
+        return int(str(tag.get("start", "1")))
+    except ValueError:
+        return 1
+
+
 def _flush_run(run: list[str], texts: list[str]) -> None:
     """Append the inline ``run`` to ``texts`` as one paragraph, then empty it."""
     text = _clean_text("".join(run))
@@ -349,7 +357,7 @@ def _flush_run(run: list[str], texts: list[str]) -> None:
 def _render_list(tag: Tag, indent: str, opts: _Options) -> str:
     ordered = tag.name.lower() == "ol"
     lines: list[str] = []
-    index = 1
+    index = _list_start(tag) if ordered else 1
 
     for li in tag.find_all("li", recursive=False):
         bullet = f"{index}." if ordered else "-"
