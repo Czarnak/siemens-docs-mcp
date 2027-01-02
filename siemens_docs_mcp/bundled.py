@@ -74,7 +74,7 @@ def _command_line(server: Any) -> list[str]:
     if not isinstance(server, dict) or not isinstance(server.get("command"), str):
         return []
     line = [server["command"], *(server.get("args") or [])]
-    # Also with a version, as in siemens-docs-mcp@latest or siemens-docs-mcp==0.3.0.
+    # Also with a version, as in siemens-docs-mcp@latest or siemens-docs-mcp==0.4.0.
     return line if any(str(part).startswith(PROGRAM) for part in line) else []
 
 
